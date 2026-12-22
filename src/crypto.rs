@@ -8,13 +8,15 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::TryRng;
 use secrecy::ExposeSecret;
+use zeroize::Zeroizing;
 
 use crate::config::Config;
 
 const NONCE_LEN: usize = 12;
 
+/// The master key. Its bytes are wiped from memory when the last clone is dropped.
 #[derive(Clone)]
-pub struct MasterKey(Arc<[u8; 32]>);
+pub struct MasterKey(Arc<Zeroizing<[u8; 32]>>);
 
 impl MasterKey {
     pub fn load_or_create(config: &Config) -> Result<Self> {
@@ -24,35 +26,41 @@ impl MasterKey {
         }
         let path = config.master_key_path();
         if path.exists() {
-            let value = std::fs::read_to_string(&path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
+            let value = Zeroizing::new(
+                std::fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read {}", path.display()))?,
+            );
             return Self::parse(value.trim())
                 .with_context(|| format!("invalid master key in {}", path.display()));
         }
         let key = Self::random()?;
-        write_new_key(&path, &URL_SAFE_NO_PAD.encode(key.bytes()))?;
+        write_new_key(&path, &Zeroizing::new(URL_SAFE_NO_PAD.encode(key.bytes())))?;
         Ok(key)
     }
 
     pub fn random() -> Result<Self> {
-        let mut bytes = [0_u8; 32];
+        let mut bytes = Zeroizing::new([0_u8; 32]);
         rand::rng()
-            .try_fill_bytes(&mut bytes)
+            .try_fill_bytes(bytes.as_mut())
             .context("failed to obtain random bytes")?;
         Ok(Self(Arc::new(bytes)))
     }
 
     pub fn parse(value: &str) -> Result<Self> {
-        let decoded = if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            hex::decode(value).context("invalid hexadecimal key")?
-        } else {
-            URL_SAFE_NO_PAD
-                .decode(value)
-                .context("invalid Base64url key")?
-        };
-        let bytes: [u8; 32] = decoded
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("master key must contain exactly 32 bytes"))?;
+        let decoded = Zeroizing::new(
+            if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                hex::decode(value).context("invalid hexadecimal key")?
+            } else {
+                URL_SAFE_NO_PAD
+                    .decode(value)
+                    .context("invalid Base64url key")?
+            },
+        );
+        if decoded.len() != 32 {
+            bail!("master key must contain exactly 32 bytes");
+        }
+        let mut bytes = Zeroizing::new([0_u8; 32]);
+        bytes.copy_from_slice(&decoded);
         Ok(Self(Arc::new(bytes)))
     }
 
@@ -98,7 +106,7 @@ impl MasterKey {
     }
 
     pub(crate) fn bytes(&self) -> &[u8; 32] {
-        self.0.as_ref()
+        &self.0
     }
 }
 

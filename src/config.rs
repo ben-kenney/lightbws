@@ -46,7 +46,7 @@ impl Config {
         let bootstrap_admin = match (username, password) {
             (Some(username), Some(password)) => Some(BootstrapAdmin {
                 username: validate_username(&username)?.to_owned(),
-                password: SecretString::from(validate_password(&password)?.to_owned()),
+                password: SecretString::from(validate_bootstrap_password(&password)?.to_owned()),
             }),
             (None, None) => None,
             _ => bail!("LIGHTBWS_ADMIN_USERNAME and LIGHTBWS_ADMIN_PASSWORD must be set together"),
@@ -147,9 +147,25 @@ pub fn validate_username(value: &str) -> Result<&str> {
     Ok(value)
 }
 
+/// Fewest characters a newly set password may have. Existing shorter passwords keep working.
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Checks a password that is being set (create, reset, first administrator).
 pub fn validate_password(value: &str) -> Result<&str> {
-    if !(6..=4096).contains(&value.chars().count()) || value.chars().any(char::is_control) {
-        bail!("password must contain 6-4096 non-control characters");
+    if !(MIN_PASSWORD_CHARS..=4096).contains(&value.chars().count())
+        || value.chars().any(char::is_control)
+    {
+        bail!("password must contain {MIN_PASSWORD_CHARS}-4096 non-control characters");
+    }
+    Ok(value)
+}
+
+/// Checks the shape of `LIGHTBWS_ADMIN_PASSWORD` at startup. The length rule is applied only
+/// when the first administrator is actually created, so an existing installation whose
+/// environment still holds an older, shorter password keeps starting.
+fn validate_bootstrap_password(value: &str) -> Result<&str> {
+    if !(1..=4096).contains(&value.chars().count()) || value.chars().any(char::is_control) {
+        bail!("LIGHTBWS_ADMIN_PASSWORD must contain 1-4096 non-control characters");
     }
     Ok(value)
 }
@@ -230,8 +246,9 @@ mod tests {
         assert_eq!(validate_username(" admin ").unwrap(), "admin");
         assert!(validate_username("").is_err());
         assert!(validate_username("bad\nname").is_err());
-        assert!(validate_password("123456").is_ok());
-        assert!(validate_password("12345").is_err());
+        assert!(validate_password("123456789012").is_ok());
+        assert!(validate_password("12345678901").is_err());
+        assert!(validate_password("123456").is_err());
     }
 
     #[test]

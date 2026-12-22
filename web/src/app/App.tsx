@@ -3827,7 +3827,7 @@ function textValidation(value: string, max: number, requirement: MessageKey, t: 
 
 function passwordValidation(value: string, t: (key: MessageKey) => string) {
   if (!value) return t("requiredField")
-  if ([...value].length < 6 || [...value].length > 4096 || hasControlCharacter(value)) return t("passwordRequirement")
+  if ([...value].length < 12 || [...value].length > 4096 || hasControlCharacter(value)) return t("passwordRequirement")
   return undefined
 }
 

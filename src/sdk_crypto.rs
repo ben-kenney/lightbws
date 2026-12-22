@@ -26,8 +26,9 @@ type HmacSha256 = Hmac<Sha256>;
 const KEY_LEN: usize = 64;
 const ACCESS_KEY_LEN: usize = 16;
 
+/// The organization key. Its bytes are wiped from memory when the last clone is dropped.
 #[derive(Clone)]
-pub struct OrganizationKey(Arc<[u8; KEY_LEN]>);
+pub struct OrganizationKey(Arc<Zeroizing<[u8; KEY_LEN]>>);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,20 +45,24 @@ pub(crate) struct WrappedOrganizationKey {
 impl OrganizationKey {
     /// Generates a new random AES-256-CBC + HMAC-SHA256 organization key.
     pub fn random() -> anyhow::Result<Self> {
-        let mut bytes = [0_u8; KEY_LEN];
+        let mut bytes = Zeroizing::new([0_u8; KEY_LEN]);
         rand::rng()
-            .try_fill_bytes(&mut bytes)
+            .try_fill_bytes(bytes.as_mut())
             .context("failed to obtain random bytes")?;
         Ok(Self(Arc::new(bytes)))
     }
 
     pub fn parse(value: &str) -> anyhow::Result<Self> {
-        let decoded = STANDARD
-            .decode(value.trim())
-            .context("organization key must be Base64")?;
-        let bytes: [u8; KEY_LEN] = decoded
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("organization key must contain exactly 64 bytes"))?;
+        let decoded = Zeroizing::new(
+            STANDARD
+                .decode(value.trim())
+                .context("organization key must be Base64")?,
+        );
+        if decoded.len() != KEY_LEN {
+            anyhow::bail!("organization key must contain exactly 64 bytes");
+        }
+        let mut bytes = Zeroizing::new([0_u8; KEY_LEN]);
+        bytes.copy_from_slice(&decoded);
         Ok(Self(Arc::new(bytes)))
     }
 
@@ -76,8 +81,10 @@ impl OrganizationKey {
                 );
             }
         }
-        let value = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
+        let value = Zeroizing::new(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?,
+        );
         Self::parse(&value)
             .with_context(|| format!("invalid organization key in {}", path.display()))
     }
@@ -101,7 +108,7 @@ impl OrganizationKey {
         let mut file = options
             .open(path)
             .with_context(|| format!("failed to create {}", path.display()))?;
-        writeln!(file, "{}", STANDARD.encode(self.0.as_ref()))
+        writeln!(file, "{}", self.to_base64().as_str())
             .with_context(|| format!("failed to write {}", path.display()))?;
         file.sync_all()
             .with_context(|| format!("failed to sync {}", path.display()))?;
@@ -127,7 +134,7 @@ impl OrganizationKey {
         let encoded_key = Zeroizing::new(STANDARD.encode(self.0.as_ref()));
         // Base64 needs no JSON escaping; formatting directly avoids an unwiped intermediate copy.
         let payload = Zeroizing::new(format!(r#"{{"encryptionKey":"{}"}}"#, encoded_key.as_str()));
-        let wrapping_key = Zeroizing::new(derive_access_key(&access_key)?);
+        let wrapping_key = derive_access_key(&access_key)?;
         let encrypted_payload = encrypt_with_key(&payload, &wrapping_key)?;
         Ok(WrappedOrganizationKey {
             access_key: STANDARD.encode(access_key.as_ref()),
@@ -142,8 +149,8 @@ impl OrganizationKey {
         hex::encode(&mac.finalize().into_bytes()[..16])
     }
 
-    pub(crate) fn to_base64(&self) -> String {
-        STANDARD.encode(self.0.as_ref())
+    pub(crate) fn to_base64(&self) -> Zeroizing<String> {
+        Zeroizing::new(STANDARD.encode(self.0.as_slice()))
     }
 }
 
@@ -158,12 +165,20 @@ pub fn unwrap_access_token_payload(
     access_key: &str,
     encrypted_payload: &str,
 ) -> Result<OrganizationKey, AppError> {
-    let access_key: [u8; ACCESS_KEY_LEN] = STANDARD
-        .decode(access_key)
-        .map_err(|_| AppError::Validation("invalid access key".into()))?
-        .try_into()
-        .map_err(|_| AppError::Validation("invalid access key".into()))?;
-    let payload = decrypt_with_key(encrypted_payload, &derive_access_key(&access_key)?)?;
+    let decoded = Zeroizing::new(
+        STANDARD
+            .decode(access_key)
+            .map_err(|_| AppError::Validation("invalid access key".into()))?,
+    );
+    if decoded.len() != ACCESS_KEY_LEN {
+        return Err(AppError::Validation("invalid access key".into()));
+    }
+    let mut access_key = Zeroizing::new([0_u8; ACCESS_KEY_LEN]);
+    access_key.copy_from_slice(&decoded);
+    let payload = Zeroizing::new(decrypt_with_key(
+        encrypted_payload,
+        &*derive_access_key(&access_key)?,
+    )?);
     let payload: OrganizationPayload =
         serde_json::from_str(&payload).map_err(AppError::internal)?;
     OrganizationKey::parse(&payload.encryption_key).map_err(AppError::internal)
@@ -195,7 +210,7 @@ pub mod legacy {
     }
 }
 
-fn derive_access_key(secret: &[u8; 16]) -> Result<[u8; 64], AppError> {
+fn derive_access_key(secret: &[u8; 16]) -> Result<Zeroizing<[u8; 64]>, AppError> {
     let mut extract = <HmacSha256 as Mac>::new_from_slice(b"bitwarden-accesstoken")
         .map_err(AppError::internal)?;
     extract.update(secret);
@@ -213,7 +228,7 @@ fn derive_access_key(secret: &[u8; 16]) -> Result<[u8; 64], AppError> {
     second.update(&[2]);
     let second = second.finalize().into_bytes();
 
-    let mut key = [0_u8; 64];
+    let mut key = Zeroizing::new([0_u8; 64]);
     key[..32].copy_from_slice(&first);
     key[32..].copy_from_slice(&second);
     Ok(key)

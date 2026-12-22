@@ -126,7 +126,7 @@ export LIGHTBWS_ADMIN_PASSWORD='replace-with-a-long-password'
 | `LIGHTBWS_DATA_DIR` | `data` | SQLite 数据库和生成的主密钥目录。 |
 | `LIGHTBWS_ORGANIZATION_KEY_FILE` | 必填（镜像中为 `/keys/organization.key`） | 加密所有已存储项目名称和密钥的组织密钥文件。必须位于 `LIGHTBWS_DATA_DIR` 之外，首次启动时自动生成。 |
 | `LIGHTBWS_ADMIN_USERNAME` | 无 | 初始管理员用户名。 |
-| `LIGHTBWS_ADMIN_PASSWORD` | 无 | 初始管理员密码，至少 6 个字符。 |
+| `LIGHTBWS_ADMIN_PASSWORD` | 无 | 初始管理员密码，至少 12 个字符。仅在创建首个管理员时检查。 |
 | `LIGHTBWS_COOKIE_SECURE` | `false` | 要求 Web 会话 Cookie 只通过 HTTPS 传输。使用 HTTPS 反向代理时启用。 |
 | `LIGHTBWS_MASTER_KEY` | 自动生成 | 用于加密存储备份凭据和自动备份归档的 Base64url 或十六进制 32 字节密钥。 |
 | `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS` | `false` | 允许在单次导出或备份目标中显式选择明文模式，加密模式仍为默认值。 |

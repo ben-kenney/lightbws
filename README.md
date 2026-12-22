@@ -126,7 +126,7 @@ The remaining values are passed into the LightBWS container:
 | `LIGHTBWS_DATA_DIR` | `data` | SQLite database and generated master-key directory. |
 | `LIGHTBWS_ORGANIZATION_KEY_FILE` | required (`/keys/organization.key` in the image) | Organization keyfile that encrypts every stored project name and Secret. Must be outside `LIGHTBWS_DATA_DIR`. Generated on first start. |
 | `LIGHTBWS_ADMIN_USERNAME` | none | Initial administrator username. |
-| `LIGHTBWS_ADMIN_PASSWORD` | none | Initial administrator password, minimum 6 characters. |
+| `LIGHTBWS_ADMIN_PASSWORD` | none | Initial administrator password, minimum 12 characters. Only checked when the first administrator is created. |
 | `LIGHTBWS_COOKIE_SECURE` | `false` | Require HTTPS for Web session cookies. Enable behind an HTTPS reverse proxy. |
 | `LIGHTBWS_MASTER_KEY` | generated | Base64url or hexadecimal 32-byte key used to encrypt stored backup credentials and automatic backup archives. |
 | `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS` | `false` | Unlock plaintext as an explicit per-export or per-target option. Encrypted mode remains the default. |

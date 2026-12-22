@@ -119,7 +119,7 @@ describe("admin experience", () => {
     await userEvent.type(displayName, "  Operator  ")
     await userEvent.type(password, "short")
     await userEvent.tab()
-    expect(within(dialog).getByText("Use 6 to 4,096 characters; no line breaks or control characters.")).toBeInTheDocument()
+    expect(within(dialog).getByText("Use 12 to 4,096 characters; no line breaks or control characters.")).toBeInTheDocument()
 
     await userEvent.type(password, "-enough")
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }))
