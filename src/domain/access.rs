@@ -504,53 +504,7 @@ impl AccessRepository {
         users: &[GrantInput],
         groups: &[GrantInput],
     ) -> Result<AccessPolicyView, AppError> {
-        validate_grant_list(users)?;
-        validate_grant_list(groups)?;
-        let input = AccessPolicyInput {
-            users: users.to_vec(),
-            groups: groups.to_vec(),
-            machines: Vec::new(),
-        };
-        let transaction = self.db.connection().begin().await?;
-        require_exists::<machine_account::Entity>(&transaction, machine_id).await?;
-        validate_grantees(&transaction, &input).await?;
-        machine_user_grant::Entity::delete_many()
-            .filter(machine_user_grant::Column::MachineAccountId.eq(machine_id.to_string()))
-            .exec(&transaction)
-            .await?;
-        machine_group_grant::Entity::delete_many()
-            .filter(machine_group_grant::Column::MachineAccountId.eq(machine_id.to_string()))
-            .exec(&transaction)
-            .await?;
-        let timestamp = now();
-        for grant in unique_grants(users)?.into_iter().filter(|grant| grant.read) {
-            machine_user_grant::ActiveModel {
-                machine_account_id: Set(machine_id.to_string()),
-                user_id: Set(grant.grantee_id.to_string()),
-                can_read: Set(grant.read),
-                can_write: Set(grant.write),
-                created_at: Set(timestamp),
-                updated_at: Set(timestamp),
-            }
-            .insert(&transaction)
-            .await?;
-        }
-        for grant in unique_grants(groups)?
-            .into_iter()
-            .filter(|grant| grant.read)
-        {
-            machine_group_grant::ActiveModel {
-                machine_account_id: Set(machine_id.to_string()),
-                group_id: Set(grant.grantee_id.to_string()),
-                can_read: Set(grant.read),
-                can_write: Set(grant.write),
-                created_at: Set(timestamp),
-                updated_at: Set(timestamp),
-            }
-            .insert(&transaction)
-            .await?;
-        }
-        transaction.commit().await?;
+        refuse_machine_people(users, groups)?;
         self.machine_people_view(machine_id).await
     }
 
@@ -628,25 +582,17 @@ impl AccessRepository {
         self.machine_granted_projects(machine_id).await
     }
 
+    /// Replaces which projects a machine account can reach. People grants on machine accounts were
+    /// never enforced, so they are refused here; rows saved by older versions are left alone.
     pub async fn replace_machine_access(
         &self,
         machine_id: Uuid,
         input: &MachineAccessInput,
     ) -> Result<MachineAccessView, AppError> {
-        validate_grant_list(&input.users)?;
-        validate_grant_list(&input.groups)?;
+        refuse_machine_people(&input.users, &input.groups)?;
         validate_grant_list(&input.projects)?;
         let transaction = self.db.connection().begin().await?;
         require_exists::<machine_account::Entity>(&transaction, machine_id).await?;
-        validate_grantees(
-            &transaction,
-            &AccessPolicyInput {
-                users: input.users.clone(),
-                groups: input.groups.clone(),
-                machines: Vec::new(),
-            },
-        )
-        .await?;
         let projects = unique_grants(&input.projects)?;
         let found_projects = project::Entity::find()
             .filter(
@@ -661,50 +607,12 @@ impl AccessRepository {
             ));
         }
 
-        machine_user_grant::Entity::delete_many()
-            .filter(machine_user_grant::Column::MachineAccountId.eq(machine_id.to_string()))
-            .exec(&transaction)
-            .await?;
-        machine_group_grant::Entity::delete_many()
-            .filter(machine_group_grant::Column::MachineAccountId.eq(machine_id.to_string()))
-            .exec(&transaction)
-            .await?;
         project_machine_grant::Entity::delete_many()
             .filter(project_machine_grant::Column::MachineAccountId.eq(machine_id.to_string()))
             .exec(&transaction)
             .await?;
 
         let timestamp = now();
-        for grant in unique_grants(&input.users)?
-            .into_iter()
-            .filter(|grant| grant.read)
-        {
-            machine_user_grant::ActiveModel {
-                machine_account_id: Set(machine_id.to_string()),
-                user_id: Set(grant.grantee_id.to_string()),
-                can_read: Set(true),
-                can_write: Set(grant.write),
-                created_at: Set(timestamp),
-                updated_at: Set(timestamp),
-            }
-            .insert(&transaction)
-            .await?;
-        }
-        for grant in unique_grants(&input.groups)?
-            .into_iter()
-            .filter(|grant| grant.read)
-        {
-            machine_group_grant::ActiveModel {
-                machine_account_id: Set(machine_id.to_string()),
-                group_id: Set(grant.grantee_id.to_string()),
-                can_read: Set(true),
-                can_write: Set(grant.write),
-                created_at: Set(timestamp),
-                updated_at: Set(timestamp),
-            }
-            .insert(&transaction)
-            .await?;
-        }
         for grant in projects.into_iter().filter(|grant| grant.read) {
             project_machine_grant::ActiveModel {
                 project_id: Set(grant.grantee_id.to_string()),
@@ -1002,4 +910,20 @@ async fn map_machine_grants<T>(
         });
     }
     Ok(result)
+}
+
+/// People grants on machine accounts are stored by older versions but never decide anything, so
+/// new ones are refused instead of being saved and silently ignored.
+fn refuse_machine_people(users: &[GrantInput], groups: &[GrantInput]) -> Result<(), AppError> {
+    if users
+        .iter()
+        .chain(groups)
+        .any(|grant| grant.read || grant.write)
+    {
+        return Err(AppError::Validation(
+            "machine accounts do not support user or group access; only administrators manage them"
+                .into(),
+        ));
+    }
+    Ok(())
 }

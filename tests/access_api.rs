@@ -462,7 +462,8 @@ async fn web_users_receive_group_and_direct_secret_permissions_without_admin_acc
         .as_str()
         .unwrap()
         .to_owned();
-    let machine_access = fixture
+    // People grants on machine accounts were never enforced, so they are refused.
+    let refused_people = fixture
         .request(json_request(
             Method::PUT,
             &format!("/api/v1/machines/{machine_id}/access"),
@@ -475,9 +476,21 @@ async fn web_users_receive_group_and_direct_secret_permissions_without_admin_acc
             Some(&admin_csrf),
         ))
         .await;
+    assert_eq!(refused_people.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let machine_access = fixture
+        .request(json_request(
+            Method::PUT,
+            &format!("/api/v1/machines/{machine_id}/access"),
+            Some(json!({
+                "projects": [{ "granteeId": fixture.project_id, "read": true, "write": true }]
+            })),
+            Some(&admin_cookies),
+            Some(&admin_csrf),
+        ))
+        .await;
     assert_eq!(machine_access.status(), StatusCode::OK);
     let machine_access = response_json(machine_access).await;
-    assert_eq!(machine_access["users"][0]["granteeId"], fixture.member_id);
+    assert!(machine_access["users"].as_array().unwrap().is_empty());
     assert_eq!(machine_access["projects"][0]["write"], true);
     let machine_token = fixture
         .request(json_request(

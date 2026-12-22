@@ -2716,26 +2716,9 @@ function ResourceAccessDialog({ resource, onClose, notify }: { resource: AccessR
         let nextSections: AccessSection[]
         let current: GrantBuckets<NamedGrant>
         if (resource.kind === "machine") {
+          // People grants on machine accounts are not enforced, so only project access is offered.
           const [projects, policy] = await Promise.all([api.projects(), api.machineAccess(resource.id)])
           nextSections = [
-            {
-              key: "users",
-              label: t("users"),
-              items: users.map((user) => ({
-                id: user.id,
-                name: user.displayName,
-                detail: user.username,
-              })),
-            },
-            {
-              key: "groups",
-              label: t("groups"),
-              items: groups.map((group) => ({
-                id: group.id,
-                name: group.name,
-                detail: `${group.memberIds.length} ${t("members")}`,
-              })),
-            },
             {
               key: "projects",
               label: t("projects"),
@@ -2746,8 +2729,8 @@ function ResourceAccessDialog({ resource, onClose, notify }: { resource: AccessR
             },
           ]
           current = {
-            users: policy.users,
-            groups: policy.groups,
+            users: [],
+            groups: [],
             machines: [],
             projects: policy.projects,
           }
@@ -2840,8 +2823,6 @@ function ResourceAccessDialog({ resource, onClose, notify }: { resource: AccessR
     try {
       if (resource.kind === "machine") {
         await api.updateMachineAccess(resource.id, {
-          users: input.users,
-          groups: input.groups,
           projects: input.projects,
         })
       } else if (resource.kind === "project") {
