@@ -50,6 +50,7 @@ export const api = {
   restoreProject: (id: string) => request<void>(`/projects/${id}/restore`, { method: "PUT" }),
   purgeProject: (id: string) => request<void>(`/projects/${id}/purge`, { method: "DELETE" }),
   secrets: (trash = false, projectId?: string) => request<Secret[]>(`/secrets?trash=${trash}${projectId ? `&projectId=${projectId}` : ""}`),
+  secret: (id: string) => request<Secret>(`/secrets/${id}`),
   createSecret: (input: { key: string; value: string; note: string; projectId: string | null }) => request<Secret>("/secrets", json("POST", input)),
   updateSecret: (id: string, input: { key: string; value: string; note: string; projectId: string | null }) => request<Secret>(`/secrets/${id}`, json("PUT", input)),
   trashSecret: (id: string) => request<void>(`/secrets/${id}`, { method: "DELETE" }),

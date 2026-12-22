@@ -8,8 +8,32 @@ pub mod two_factor;
 pub mod web_data;
 
 use axum::Router;
+use uuid::Uuid;
 
-use crate::AppState;
+use crate::{
+    AppState,
+    domain::audit::{AuditActor, AuditRepository},
+    error::AppError,
+};
+
+/// Records one audit event for a request.
+pub(crate) async fn record_event(
+    state: &AppState,
+    actor: AuditActor,
+    action: &str,
+    resource_kind: &str,
+    resource_id: Option<Uuid>,
+    outcome: &str,
+) -> Result<(), AppError> {
+    AuditRepository::new(state.db.clone())
+        .record(actor, action, resource_kind, resource_id, outcome)
+        .await
+}
+
+/// The fixed organization id, as the resource of organization-wide events.
+pub(crate) fn organization_id() -> Option<Uuid> {
+    Uuid::parse_str(crate::domain::ORGANIZATION_ID).ok()
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()

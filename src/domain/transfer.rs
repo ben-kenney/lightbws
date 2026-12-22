@@ -314,7 +314,7 @@ pub async fn dump_database(db: &Database) -> Result<Vec<u8>, AppError> {
     let serialized = serde_json::to_vec(&DatabaseDump {
         version: 1,
         exported_at: super::now(),
-        sdk_transport_key: Some(transport.to_base64()),
+        sdk_transport_key: Some(transport.to_base64().to_string()),
         projects,
         secrets,
     })
@@ -434,7 +434,7 @@ pub async fn dump_database_scoped(
         version: 3,
         exported_at: super::now(),
         scopes,
-        sdk_transport_key: Some(transport.to_base64()),
+        sdk_transport_key: Some(transport.to_base64().to_string()),
         organization_key_fingerprint: Some(db.organization_key().fingerprint()),
         projects,
         secrets,
@@ -1405,7 +1405,7 @@ pub fn encrypt_portable(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>, A
     rng.try_fill_bytes(&mut salt).map_err(AppError::internal)?;
     rng.try_fill_bytes(&mut nonce).map_err(AppError::internal)?;
     let key = derive_key(passphrase, &salt)?;
-    let ciphertext = Aes256Gcm::new_from_slice(&key)
+    let ciphertext = Aes256Gcm::new_from_slice(key.as_slice())
         .expect("AES-256 key length")
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -1434,7 +1434,7 @@ pub fn decrypt_portable(passphrase: &str, envelope: &[u8]) -> Result<Vec<u8>, Ap
     let nonce_start = salt_start + SALT_LEN;
     let body_start = nonce_start + NONCE_LEN;
     let key = derive_key(passphrase, &envelope[salt_start..nonce_start])?;
-    Aes256Gcm::new_from_slice(&key)
+    Aes256Gcm::new_from_slice(key.as_slice())
         .expect("AES-256 key length")
         .decrypt(
             Nonce::from_slice(&envelope[nonce_start..body_start]),
@@ -1497,11 +1497,11 @@ fn validate_passphrase(value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], AppError> {
-    let mut key = [0_u8; 32];
+fn derive_key(passphrase: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
+    let mut key = zeroize::Zeroizing::new([0_u8; 32]);
     let params = Params::new(32 * 1024, 3, 1, Some(32)).map_err(AppError::internal)?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+        .hash_password_into(passphrase.as_bytes(), salt, key.as_mut())
         .map_err(AppError::internal)?;
     Ok(key)
 }

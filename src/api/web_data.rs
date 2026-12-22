@@ -14,7 +14,9 @@ use crate::{
         access::{AccessRepository, Permission},
         audit::{AuditActor, AuditRepository},
         projects::{ProjectRepository, WebProject},
-        secret_history::{SecretHistoryRepository, SecretVersionDetail, SecretVersionSummary},
+        secret_history::{
+            SecretHistoryRepository, SecretVersionDetail, SecretVersionSummary, find_version,
+        },
         secrets::{SecretRepository, WebSecret},
     },
     error::AppError,
@@ -241,7 +243,7 @@ async fn list_secrets(
             .user_secret(session.user_id, session.user.role, &secret)
             .await?;
         if permissions.read {
-            let mut view = WebSecret::from_model(secret, state.db.organization_key())?;
+            let mut view = WebSecret::summary(secret, state.db.organization_key())?;
             view.permissions = permissions;
             secrets.push(view);
         }
@@ -302,7 +304,7 @@ async fn update_secret(
     Json(input): Json<SecretInput>,
 ) -> Result<Json<WebSecret>, AppError> {
     let repository = SecretRepository::new(state.db.clone());
-    let existing = repository.get(id).await?;
+    let existing = active_secret(&repository, id).await?;
     let access = AccessRepository::new(state.db.clone());
     access
         .user_secret(mutation.0.user_id, mutation.0.user.role, &existing)
@@ -375,15 +377,63 @@ async fn list_secret_versions(
     session: AuthenticatedSession,
 ) -> Result<Json<Vec<SecretVersionSummary>>, AppError> {
     let model = SecretRepository::new(state.db.clone()).get(id).await?;
-    AccessRepository::new(state.db.clone())
+    let access = AccessRepository::new(state.db.clone());
+    access
         .user_secret(session.user_id, session.user.role, &model)
         .await?
         .require_read()?;
-    Ok(Json(
-        SecretHistoryRepository::new(state.db.clone())
-            .list(&model)
-            .await?,
-    ))
+    let mut readable_projects = std::collections::HashMap::new();
+    let mut versions = Vec::new();
+    for version in SecretHistoryRepository::new(state.db.clone())
+        .list(&model)
+        .await?
+    {
+        let project_id = version.project_id.map(|id| id.to_string());
+        let readable = match readable_projects.get(&project_id) {
+            Some(readable) => *readable,
+            None => {
+                let readable = access
+                    .user_secret_version(
+                        session.user_id,
+                        session.user.role,
+                        &model,
+                        project_id.as_deref(),
+                    )
+                    .await?
+                    .read;
+                readable_projects.insert(project_id, readable);
+                readable
+            }
+        };
+        if readable {
+            versions.push(version);
+        }
+    }
+    Ok(Json(versions))
+}
+
+/// Refuses access to a version stored while the secret was in a project the user cannot read.
+async fn require_version_read(
+    state: &AppState,
+    session: &AuthenticatedSession,
+    model: &crate::db::entities::secret::Model,
+    version: i64,
+) -> Result<(), AppError> {
+    let id = Uuid::parse_str(&model.id).map_err(AppError::internal)?;
+    let stored = find_version(state.db.connection(), id, version).await?;
+    let permission = AccessRepository::new(state.db.clone())
+        .user_secret_version(
+            session.user_id,
+            session.user.role,
+            model,
+            stored.project_id.as_deref(),
+        )
+        .await?;
+    // Report a hidden version as missing, so its existence is not disclosed.
+    if !permission.read {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
 }
 
 async fn get_secret_version(
@@ -396,6 +446,7 @@ async fn get_secret_version(
         .user_secret(session.user_id, session.user.role, &model)
         .await?
         .require_read()?;
+    require_version_read(&state, &session, &model, version).await?;
     let detail = SecretHistoryRepository::new(state.db.clone())
         .get(id, version)
         .await?;
@@ -409,11 +460,13 @@ async fn restore_secret_version(
     mutation: MutationSession,
 ) -> Result<Json<WebSecret>, AppError> {
     let repository = SecretRepository::new(state.db.clone());
-    let existing = repository.get(id).await?;
+    let existing = active_secret(&repository, id).await?;
     let permissions = AccessRepository::new(state.db.clone())
         .user_secret(mutation.0.user_id, mutation.0.user.role, &existing)
         .await?;
     permissions.require_write()?;
+    // Restoring would make the old value readable as the current one.
+    require_version_read(&state, &mutation.0, &existing, version).await?;
     let mut secret = repository
         .acting_as(AuditActor::User(mutation.0.user_id))
         .restore_version(id, version)
@@ -449,6 +502,19 @@ async fn clear_secret_history(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Loads a secret that is not in the trash. Trashed secrets have to be restored before
+/// they can be edited or rolled back.
+async fn active_secret(
+    repository: &SecretRepository,
+    id: Uuid,
+) -> Result<crate::db::entities::secret::Model, AppError> {
+    let model = repository.get(id).await?;
+    if model.deleted_at.is_some() {
+        return Err(AppError::NotFound);
+    }
+    Ok(model)
 }
 
 async fn require_secret_write(

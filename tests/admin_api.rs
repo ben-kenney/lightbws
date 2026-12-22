@@ -43,6 +43,7 @@ impl Fixture {
             require_2fa: Default::default(),
             reset_2fa_for: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             _data: data,

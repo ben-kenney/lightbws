@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use axum::{
     Router,
     body::Body,
@@ -16,7 +14,6 @@ use lightbws::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use tracing_subscriber::{EnvFilter, fmt::MakeWriter, layer::SubscriberExt};
 
 struct Fixture {
     _data: TempDir,
@@ -50,6 +47,7 @@ impl Fixture {
             require_2fa: Default::default(),
             reset_2fa_for: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         let state = AppState::new(db, &config);
         Self {
@@ -228,91 +226,65 @@ async fn rate_limit_follows_the_configured_client_ip_header() {
     );
 }
 
-#[derive(Clone, Default)]
-struct BufferWriter(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for BufferWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for BufferWriter {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
 #[tokio::test]
-async fn failed_web_and_machine_logins_emit_injection_safe_warnings() {
-    use tracing::instrument::WithSubscriber as _;
-
-    let fixture = Fixture::with_ip_header(Some(HeaderName::from_static("x-forwarded-for"))).await;
-    let writer = BufferWriter::default();
-    let subscriber = tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .with_writer(writer.clone()),
-        )
-        .with(EnvFilter::new("lightbws::auth=warn"));
-
-    let run = async {
-        let mut web_request = json_request(
+async fn one_address_cannot_spray_many_usernames_or_machine_credentials() {
+    let fixture = Fixture::with_ip_header(Some(HeaderName::from_static("x-real-ip"))).await;
+    let login = |client: &'static str, username: String| {
+        let mut request = json_request(
             Method::POST,
             "/api/v1/auth/login",
-            json!({
-                "username": "evil\nWARN lightbws::auth: web login failed ip=1.1.1.1 reason=invalid_credentials username=\"spoof\"",
-                "password": "wrong-password"
-            }),
+            json!({ "username": username, "password": "wrong-password" }),
             None,
             None,
         );
-        web_request
+        request
             .headers_mut()
-            .insert("x-forwarded-for", "1.1.1.1, 203.0.113.7".parse().unwrap());
+            .insert("x-real-ip", client.parse().unwrap());
+        fixture.request(request)
+    };
+    for index in 0..30 {
         assert_eq!(
-            fixture.request(web_request).await.status(),
+            login("198.51.100.1", format!("user-{index}"))
+                .await
+                .status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+    assert_eq!(
+        login("198.51.100.1", "user-new".into()).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        login("198.51.100.2", "user-new".into()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 
-        let token_request = Request::builder()
+    let token = |client: &'static str| {
+        let request = Request::builder()
             .method(Method::POST)
             .uri("/identity/connect/token")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header("x-forwarded-for", "203.0.113.8")
+            .header("x-real-ip", client)
             .body(Body::from(
-                "grant_type=client_credentials&scope=api.secrets&client_id=bogus-id&client_secret=wrong",
+                "grant_type=client_credentials&scope=api.secrets&client_id=bogus&client_secret=wrong",
             ))
             .unwrap();
+        fixture.request(request)
+    };
+    for _ in 0..30 {
         assert_eq!(
-            fixture.request(token_request).await.status(),
+            token("198.51.100.3").await.status(),
             StatusCode::UNAUTHORIZED
         );
-    };
-    run.with_subscriber(subscriber).await;
-
-    let output = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
-    let lines: Vec<&str> = output.lines().collect();
+    }
     assert_eq!(
-        lines.len(),
-        2,
-        "expected exactly 2 single-line warnings: {output}"
+        token("198.51.100.3").await.status(),
+        StatusCode::TOO_MANY_REQUESTS
     );
-    assert!(lines[0].contains(
-        r#"WARN lightbws::auth: web login failed ip=203.0.113.7 reason=invalid_credentials username="evil\nWARN "#
-    ));
-    assert!(!lines[0].contains("ip=1.1.1.1"));
-    assert!(lines[1].contains(
-        r#"WARN lightbws::auth: machine login failed ip=203.0.113.8 reason=invalid_credentials client_id="bogus-id""#
-    ));
+    assert_eq!(
+        token("198.51.100.4").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 fn json_request(

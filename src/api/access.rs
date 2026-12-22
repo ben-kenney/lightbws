@@ -302,11 +302,20 @@ async fn web_update_audit_settings(
     Json(input): Json<UpdateAuditSettings>,
 ) -> Result<Json<AuditSettings>, AppError> {
     require_admin(&mutation.0.user)?;
-    Ok(Json(
-        AuditRepository::new(state.db)
-            .update_settings(input)
-            .await?,
-    ))
+    let repository = AuditRepository::new(state.db);
+    let settings = repository.update_settings(input).await?;
+    // Recorded after the change, so turning auditing off is not recorded but turning it on is;
+    // the settings row itself keeps who-changed-it out of scope.
+    repository
+        .record(
+            AuditActor::User(mutation.0.user_id),
+            "audit.settings.update",
+            "audit",
+            None,
+            "changed",
+        )
+        .await?;
+    Ok(Json(settings))
 }
 
 async fn web_clear_audit(
@@ -314,7 +323,9 @@ async fn web_clear_audit(
     mutation: MutationSession,
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_admin(&mutation.0.user)?;
-    let deleted = AuditRepository::new(state.db).clear().await?;
+    let deleted = AuditRepository::new(state.db)
+        .clear_by(AuditActor::User(mutation.0.user_id))
+        .await?;
     Ok(Json(serde_json::json!({ "deleted": deleted })))
 }
 
@@ -351,6 +362,23 @@ async fn web_replace_machine_access(
         )
         .await?;
     Ok(Json(view))
+}
+
+async fn record_sdk_policy(
+    state: &AppState,
+    auth: &SdkAuth,
+    resource_kind: &str,
+    id: Uuid,
+) -> Result<(), AppError> {
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::Machine(auth.machine.id),
+            "policy.replace",
+            resource_kind,
+            Some(id),
+            "changed",
+        )
+        .await
 }
 
 fn require_sdk_manager(auth: &SdkAuth) -> Result<(), AppError> {
@@ -392,10 +420,9 @@ async fn put_project_people(
         groups: official_grants(input.group_access_policy_requests),
         machines: named_inputs(&current.machines),
     };
-    Ok(Json(people_response(
-        "projectPeopleAccessPolicies",
-        repository.replace_project(id, &policy).await?,
-    )))
+    let view = repository.replace_project(id, &policy).await?;
+    record_sdk_policy(&state, &auth, "project", id).await?;
+    Ok(Json(people_response("projectPeopleAccessPolicies", view)))
 }
 
 async fn project_machines(
@@ -424,9 +451,11 @@ async fn put_project_machines(
         groups: named_inputs(&current.groups),
         machines: official_grants(input.service_account_access_policy_requests),
     };
+    let view = repository.replace_project(id, &policy).await?;
+    record_sdk_policy(&state, &auth, "project", id).await?;
     Ok(Json(machine_response(
         "projectServiceAccountsAccessPolicies",
-        repository.replace_project(id, &policy).await?,
+        view,
     )))
 }
 
@@ -473,11 +502,11 @@ async fn put_machine_projects(
             write: grant.write,
         })
         .collect::<Vec<_>>();
-    Ok(Json(granted_projects(
-        AccessRepository::new(state.db)
-            .replace_machine_projects(id, &grants)
-            .await?,
-    )))
+    let view = AccessRepository::new(state.db.clone())
+        .replace_machine_projects(id, &grants)
+        .await?;
+    record_sdk_policy(&state, &auth, "machine", id).await?;
+    Ok(Json(granted_projects(view)))
 }
 
 async fn machine_people(
@@ -501,13 +530,14 @@ async fn put_machine_people(
     Json(input): Json<PeoplePolicyRequest>,
 ) -> Result<Json<PeoplePolicyResponse>, AppError> {
     require_sdk_manager(&auth)?;
-    let view = AccessRepository::new(state.db)
+    let view = AccessRepository::new(state.db.clone())
         .replace_machine_people(
             id,
             &official_grants(input.user_access_policy_requests),
             &official_grants(input.group_access_policy_requests),
         )
         .await?;
+    record_sdk_policy(&state, &auth, "machine", id).await?;
     Ok(Json(people_response(
         "serviceAccountPeopleAccessPolicies",
         view,

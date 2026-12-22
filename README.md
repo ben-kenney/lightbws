@@ -127,10 +127,11 @@ The remaining values are passed into the LightBWS container:
 | `LIGHTBWS_DATA_DIR` | `data` | SQLite database and generated master-key directory. |
 | `LIGHTBWS_ORGANIZATION_KEY_FILE` | required (`/keys/organization.key` in the image) | Organization keyfile that encrypts every stored project name and Secret. Must be outside `LIGHTBWS_DATA_DIR`. Generated on first start. |
 | `LIGHTBWS_ADMIN_USERNAME` | none | Initial administrator username. |
-| `LIGHTBWS_ADMIN_PASSWORD` | none | Initial administrator password, minimum 6 characters. |
+| `LIGHTBWS_ADMIN_PASSWORD` | none | Initial administrator password, minimum 12 characters. Only checked when the first administrator is created. |
 | `LIGHTBWS_COOKIE_SECURE` | `false` | Require HTTPS for Web session cookies. Enable behind an HTTPS reverse proxy. |
 | `LIGHTBWS_MASTER_KEY` | generated | Base64url or hexadecimal 32-byte key used to encrypt stored backup credentials and automatic backup archives. |
 | `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS` | `false` | Unlock plaintext as an explicit per-export or per-target option. Encrypted mode remains the default. |
+| `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS` | `false` | Allow backup endpoints on private networks (for example `10.0.0.0/8`, `192.168.0.0/16` or `fd00::/8`), such as a local S3-compatible server or WebDAV share. HTTPS is still required, and loopback, link-local and unspecified addresses are always refused. |
 | `LIGHTBWS_IP_HEADER` | none | Header that carries the client address behind a reverse proxy, such as `X-Real-IP`. Used for failed-login logs and the login rate limit. Only set it when every request comes through that proxy. See [fail2ban](docs/fail2ban.md). |
 | `LIGHTBWS_LOG_FILE` | none | Also append plain-text logs to this file, for example for fail2ban. |
 | `LIGHTBWS_SECRET_HISTORY_LIMIT` | `20` | Earlier versions kept per secret, from `0` to `1000`. `0` stops recording new versions without deleting existing history. See [Secret version history](#secret-version-history). |
@@ -223,7 +224,7 @@ Changing a secret's key, value, or note keeps the content that was replaced. Thi
 
 - Open **Version history** on a secret to see when each version was replaced, by whom, and which fields changed. The list never contains values; showing one version fetches it on request and writes a `secret.version.read` audit event.
 - **Restore this version** needs write access to the secret. It restores the key, value, and note only, leaves the project and access policy alone, and keeps the content it replaces as a new version, so a restore can itself be undone. SDK clients see the restored value on their next sync.
-- Viewing history needs read access to the secret. Administrators can clear one secret's history without deleting the secret.
+- Viewing history needs read access to the secret. Each version also remembers the project the secret was in when it was replaced, and is only shown to someone who can read the secret in that project (or has a direct grant on the secret). Moving a secret into a wider project therefore does not reveal the values it had in the old one. Restoring a version needs the same access. Administrators can clear one secret's history without deleting the secret.
 - Each secret keeps its newest `LIGHTBWS_SECRET_HISTORY_LIMIT` versions (20 by default); older ones are dropped as new ones are recorded. Moving a secret to the trash keeps its history; deleting it permanently deletes the history too.
 - History is stored exactly like current secrets, encrypted under the organization key, and travels with secrets in backups and exports.
 
@@ -251,7 +252,9 @@ Administrators can manage audit retention from the Web UI:
 - Enable hourly cleanup and choose a retention period from 1 to 3650 days.
 - Clear all audit events manually after confirmation.
 
-Audit events contain actor, action, resource identifier, outcome, and timestamp metadata. Secret values are never written to the audit log. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
+Audit events contain actor, action, resource identifier, outcome, and timestamp metadata. Secret values are never written to the audit log.
+
+Recorded events include single secret reads (`secret.read`), SDK bulk reads such as `bws secret list` and sync (`secret.read.bulk`, one event per request), web sign-in and sign-out (`user.login`, `user.logout`), exports and imports (`transfer.export`, `transfer.export.plaintext`, `transfer.import`, `transfer.import.replace`), backup target changes, tests and runs (`backup.target.*`, `backup.run`, with a system actor for scheduled runs), access policy changes (`policy.replace`) and audit changes (`audit.settings.update`; clearing the log leaves one `audit.clear` event naming who cleared it). The Secrets page lists keys without values; revealing, copying or editing a value reads that one secret and records `secret.read`. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
 
 ## SDK and BWS
 

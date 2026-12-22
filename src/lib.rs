@@ -12,11 +12,7 @@ pub mod sdk_models;
 pub mod totp;
 pub mod web;
 
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-    time::Instant,
-};
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -24,7 +20,7 @@ use axum::{
     http::{HeaderName, HeaderValue},
     routing::get,
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tower_http::{
     catch_panic::CatchPanicLayer, compression::CompressionLayer, limit::RequestBodyLimitLayer,
     set_header::SetResponseHeaderLayer, trace::TraceLayer,
@@ -43,13 +39,14 @@ const SECOND_FACTOR_FAILURES_PER_MINUTE: usize = 30;
 pub struct AppState {
     pub db: Database,
     pub cookie_secure: bool,
-    pub(crate) login_failures: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    pub(crate) login_limits: Arc<rate_limit::LoginLimits>,
     pub backup_permits: Arc<Semaphore>,
     pub master_key: MasterKey,
     pub allow_plaintext_backups: bool,
+    pub allow_private_backup_targets: bool,
     pub(crate) ip_header: Option<HeaderName>,
     pub require_2fa: TwoFactorPolicy,
-    pub(crate) second_factor_failures: RateLimiter,
+    pub(crate) second_factor_failures: Arc<RateLimiter>,
 }
 
 impl AppState {
@@ -57,17 +54,18 @@ impl AppState {
         Self {
             db,
             cookie_secure: config.cookie_secure,
-            login_failures: Arc::new(Mutex::new(HashMap::new())),
+            login_limits: Arc::new(rate_limit::LoginLimits::default()),
             backup_permits: Arc::new(Semaphore::new(1)),
             master_key: MasterKey::random().expect("operating system random source"),
             allow_plaintext_backups: config.allow_plaintext_backups,
+            allow_private_backup_targets: config.allow_private_backup_targets,
             ip_header: config.ip_header.clone(),
             require_2fa: config.require_2fa,
-            second_factor_failures: RateLimiter::new(
+            second_factor_failures: Arc::new(RateLimiter::new(
                 SECOND_FACTOR_FAILURES_PER_MINUTE,
-                std::time::Duration::from_secs(60),
-                4096,
-            ),
+                rate_limit::WINDOW,
+                rate_limit::CAPACITY,
+            )),
         }
     }
 
