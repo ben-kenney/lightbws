@@ -7,7 +7,7 @@ import { Skeleton } from "@astryxdesign/core/Skeleton"
 import { Tooltip } from "@astryxdesign/core/Tooltip"
 import { SpotlightTour, useSpotlight, type SpotlightStep } from "react-tourlight"
 import { ArchiveRestore, ArrowLeft, ArrowRight, BookOpen, Boxes, Check, ChevronRight, CircleGauge, Clock3, CloudUpload, Copy, DatabaseBackup, Eye, EyeOff, ExternalLink, FileDown, FileUp, FolderKanban, Globe2, History, Info, KeyRound, Languages, LogOut, Menu, Monitor, Moon, MoveHorizontal, Network, Pencil, Plus, RefreshCw, ScrollText, Search, ServerCog, Settings, ShieldCheck, Sun, Trash2, UserCog, UsersRound, X } from "lucide-react"
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react"
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react"
 
 import { ApiError, api } from "./api"
 import { useScrollLock } from "./useScrollLock"
@@ -3481,6 +3481,20 @@ function TableScroll({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const container = useRef<HTMLDivElement>(null)
   const [overflowing, setOverflowing] = useState(false)
+  // Narrow screens show each row as a card, so every cell carries its column name.
+  useLayoutEffect(() => {
+    container.current?.querySelectorAll("table").forEach((table) => {
+      const labels = Array.from(table.tHead?.rows[0]?.cells || [], (cell) => cell.textContent?.trim() || "")
+      Array.from(table.tBodies).forEach((body) =>
+        Array.from(body.rows).forEach((row) =>
+          Array.from(row.cells).forEach((cell, index) => {
+            const label = labels[index] || ""
+            if (cell.dataset.label !== label) cell.dataset.label = label
+          }),
+        ),
+      )
+    })
+  })
   useEffect(() => {
     const node = container.current
     if (!node) return
