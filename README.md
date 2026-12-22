@@ -6,6 +6,31 @@ LightBWS is a persistent, self-hosted Bitwarden Secrets Manager server. It combi
 
 [简体中文](README.zh-CN.md)
 
+## Changes in this fork
+
+This fork of [ca-x/lightbws](https://github.com/ca-x/lightbws) adds the following on top of upstream 0.2.7. Each change was merged as its own pull request and is described in more detail in the sections linked below.
+
+| Change | Pull request |
+| --- | --- |
+| Per-instance organization key instead of the shared legacy key, with upgrade paths for existing data. See [Organization key](#organization-key). | [#3](https://github.com/ben-kenney/lightbws/pull/3) |
+| Every refused Web or SDK sign-in is logged with the client address for fail2ban. See [fail2ban](docs/fail2ban.md). | [#5](https://github.com/ben-kenney/lightbws/pull/5) |
+| Per-secret version history with restore. See [Secret version history](#secret-version-history). | [#6](https://github.com/ben-kenney/lightbws/pull/6) |
+| Optional two-factor sign-in with an authenticator app and recovery codes. See [Two-factor sign-in](#two-factor-sign-in). | [#7](https://github.com/ben-kenney/lightbws/pull/7) |
+| Passkeys, as a second step or on their own. See [Passkeys](#passkeys). | [#8](https://github.com/ben-kenney/lightbws/pull/8) |
+| Container image published to GHCR from `main` and version tags. See [Publishing](#publishing). | [#9](https://github.com/ben-kenney/lightbws/pull/9) |
+| Upstream 0.2.7 merged in. | [#13](https://github.com/ben-kenney/lightbws/pull/13) |
+| Tables, dialogs and search that work on phones. See [Mobile](#mobile). | [#14](https://github.com/ben-kenney/lightbws/pull/14) |
+| A **Date created** column for machine access tokens. | [#15](https://github.com/ben-kenney/lightbws/pull/15) |
+| Security fixes: SDK clients can no longer change access policies or edit trashed secrets; sign-in costs the same for unknown users and is rate limited per address; the backup address filter closes IPv6 gaps and can allow private targets on request; the Secrets list no longer carries values and bulk reads are audited; old versions are only shown to people who could read them in their project; key material is wiped from memory; passwords need at least 12 characters. | [#16](https://github.com/ben-kenney/lightbws/pull/16) |
+| **Breaking:** user and group access on machine accounts is removed (it was saved but never enforced); expired sessions are cleaned up hourly and sign-out cookies match sign-in cookies; S3 request signing encodes paths correctly; a failed audit write no longer turns a completed change into an error; images are published only after CI passes. See [Upgrading from upstream](#upgrading-from-upstream). | [#17](https://github.com/ben-kenney/lightbws/pull/17) |
+
+### Upgrading from upstream
+
+Most changes need nothing from you beyond the steps in [Upgrading from 0.2.7 or earlier](#upgrading-from-027-or-earlier). Two behave differently from upstream:
+
+- **Machine accounts no longer take user or group grants.** Upstream stored these grants but never used them: only administrators could ever manage a machine account. The **Manage access** dialog for a machine account now offers projects only, `PUT /api/v1/machines/{id}/access` refuses a request that grants users or groups, and the SDK route `PUT /api/service-accounts/{id}/access-policies/people` refuses any grant. Grants saved by older versions stay in the database and in archives, so old archives still import, but they have no effect. Scripts that send these grants must stop sending them.
+- **Passwords need at least 12 characters** when they are created or changed. Existing passwords keep working.
+
 ## Secrets Manager is not a password manager
 
 LightBWS implements the Bitwarden Secrets Manager workflow. A secrets manager and a password manager both protect sensitive values, but they serve different users and operating models.
@@ -217,7 +242,7 @@ LightBWS follows the Bitwarden Secrets Manager model. It has one organization bo
 | Machine account | Represents CI/CD, applications, and other non-human clients. | Uses a one-time access token and can receive different permissions for each project. |
 | Secret | Stores one sensitive key/value pair, optionally unassigned when managed through the Web UI. | Direct user, group, or machine grants can add read or read/write access to any project permission. |
 
-Administrators manage users, groups, machine accounts, projects, and grants. Members see only the projects and secrets they can read. Write controls whether they can create, edit, move, or delete secrets. Group membership is evaluated on every request, so permission changes take effect without restarting the server or client.
+Administrators manage users, groups, machine accounts, projects, and grants. Only administrators manage machine accounts and their tokens; machine accounts take project and secret grants, not user or group grants. Members see only the projects and secrets they can read. Write controls whether they can create, edit, move, or delete secrets. Group membership is evaluated on every request, so permission changes take effect without restarting the server or client.
 
 ## Secret version history
 
@@ -268,11 +293,11 @@ Administrators can manage audit retention from the Web UI:
 
 Audit events contain actor, action, resource identifier, outcome, and timestamp metadata. Secret values are never written to the audit log.
 
-Recorded events include single secret reads (`secret.read`), SDK bulk reads such as `bws secret list` and sync (`secret.read.bulk`, one event per request), web sign-in and sign-out (`user.login`, `user.logout`), exports and imports (`transfer.export`, `transfer.export.plaintext`, `transfer.import`, `transfer.import.replace`), backup target changes, tests and runs (`backup.target.*`, `backup.run`, with a system actor for scheduled runs), access policy changes (`policy.replace`) and audit changes (`audit.settings.update`; clearing the log leaves one `audit.clear` event naming who cleared it). The Secrets page lists keys without values; revealing, copying or editing a value reads that one secret and records `secret.read`. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
+Recorded events include single secret reads (`secret.read`), SDK bulk reads such as `bws secret list` and sync (`secret.read.bulk`, one event per request), web sign-in and sign-out (`user.login`, `user.logout`), exports and imports (`transfer.export`, `transfer.export.plaintext`, `transfer.import`, `transfer.import.replace`), backup target changes, tests and runs (`backup.target.*`, `backup.run`, with a system actor for scheduled runs), access policy changes (`policy.replace`) and audit changes (`audit.settings.update`; clearing the log leaves one `audit.clear` event naming who cleared it). The Secrets page lists keys without values; revealing, copying or editing a value reads that one secret and records `secret.read`. Events that hand data out (reads and exports) are written before the data is returned, and the request fails if they cannot be written. Every other event is written after its change is saved; if that write fails, the error is logged and the request still succeeds, so a completed change is never reported as a failure. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
 
 ## SDK and BWS
 
-LightBWS implements the Secrets Manager routes used by the official SDK. New Web projects and Secrets are BWS-compatible by default, with no Web/SDK type choice. Unassigned Secrets are also stored as Bitwarden ciphertext and can be used by BWS through direct machine grants; projects add inherited access and the project ID required by fnox. Create a machine account in the Web UI, copy its one-time credential, grant it one or more projects or individual Secrets, and point the client at the LightBWS base URL. Credential exchange issues a random one-hour bearer token whose digest is stored in SQLite. Every SDK request checks expiry and the machine account's current revocation state.
+LightBWS implements the Secrets Manager routes used by the official SDK. New Web projects and Secrets are BWS-compatible by default, with no Web/SDK type choice. Unassigned Secrets are also stored as Bitwarden ciphertext and can be used by BWS through direct machine grants; projects add inherited access and the project ID required by fnox. Create a machine account in the Web UI, copy its one-time credential, grant it one or more projects or individual Secrets, and point the client at the LightBWS base URL. Credential exchange issues a random one-hour bearer token whose digest is stored in SQLite. Expired Web and machine sessions are deleted hourly. Every SDK request checks expiry and the machine account's current revocation state.
 
 Use machine accounts created in the Web UI. Copy the whole access token when it is shown: its part after the colon is a per-token key that LightBWS does not keep, so a lost token cannot be shown again and must be replaced.
 
@@ -335,8 +360,8 @@ The authorization acceptance test uses the same `fnox.toml` throughout:
 - Plaintext archives are disabled by default. Set `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS=true` only to unlock an explicit per-target or per-export plaintext choice; existing and new targets remain encrypted by default. Plaintext files use the `.plain.lightbws` suffix and require confirmation in the Web UI.
 - A plaintext archive needs neither a passphrase nor `master.key` to import. It can also rebuild the durable database when it contains the full-instance scope, but anyone who can read the file can read its secrets and credentials.
 - Remote credentials are AES-256-GCM encrypted in SQLite and are never returned by the API.
-- Backup endpoints must use HTTPS and resolve only to public IP addresses. Redirects are disabled to reduce SSRF risk.
-- S3 uploads use AWS Signature Version 4. WebDAV uploads create required collections and then use `PUT`.
+- Backup endpoints must use HTTPS and resolve only to public IP addresses, unless `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS=true` also allows private networks. Redirects are disabled to reduce SSRF risk.
+- S3 uploads use AWS Signature Version 4, with every object key segment percent-encoded so prefixes containing spaces or symbols sign correctly. WebDAV uploads create required collections and then use `PUT`. An upload may take up to ten minutes.
 - Export snapshots are transactionally consistent and capped at 64 MiB of plaintext to bound memory use.
 
 ## Integrations
@@ -413,4 +438,8 @@ The recovery run validates the tag's package versions and pins every build to it
 
 Publication rechecks the existing tag instead of sending a historical `target_commitish`, avoiding unnecessary workflow-write permissions.
 
-The Docker workflow builds `linux/amd64` and `linux/arm64` on native GitHub runners, then publishes the same multi-platform tags to `ghcr.io/ca-x/lightbws` and `docker.io/czyt/lightbws`. Repository or organization secrets named `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are required. Each release archive contains the binary, both language READMEs, and the license, with a companion SHA-256 checksum asset. Frontend files are already embedded in the binary.
+The Docker workflow builds `linux/amd64` and `linux/arm64` on native GitHub runners, then publishes the same multi-platform tags to `ghcr.io/ca-x/lightbws` and `docker.io/czyt/lightbws`. Repository or organization secrets named `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are required; without them the Docker workflow fails at its first step and publishes nothing.
+
+The GHCR workflow (`.github/workflows/ghcr.yml`) needs no extra secrets. On every push to `main` and every `vX.Y.Z` tag it first runs the full CI checks, and only if they pass builds both architectures and publishes `ghcr.io/<owner>/<repo>`: `:main` and `:sha-<short sha>` for `main`, and `:X.Y.Z`, `:X.Y`, `:latest` and `:sha-<short sha>` for a tag.
+
+Each release archive contains the binary, both language READMEs, and the license, with a companion SHA-256 checksum asset. Frontend files are already embedded in the binary.
