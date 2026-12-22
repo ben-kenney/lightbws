@@ -126,10 +126,11 @@ export LIGHTBWS_ADMIN_PASSWORD='replace-with-a-long-password'
 | `LIGHTBWS_DATA_DIR` | `data` | SQLite 数据库和生成的主密钥目录。 |
 | `LIGHTBWS_ORGANIZATION_KEY_FILE` | 必填（镜像中为 `/keys/organization.key`） | 加密所有已存储项目名称和密钥的组织密钥文件。必须位于 `LIGHTBWS_DATA_DIR` 之外，首次启动时自动生成。 |
 | `LIGHTBWS_ADMIN_USERNAME` | 无 | 初始管理员用户名。 |
-| `LIGHTBWS_ADMIN_PASSWORD` | 无 | 初始管理员密码，至少 6 个字符。 |
+| `LIGHTBWS_ADMIN_PASSWORD` | 无 | 初始管理员密码，至少 12 个字符。仅在创建首个管理员时检查。 |
 | `LIGHTBWS_COOKIE_SECURE` | `false` | 要求 Web 会话 Cookie 只通过 HTTPS 传输。使用 HTTPS 反向代理时启用。 |
 | `LIGHTBWS_MASTER_KEY` | 自动生成 | 用于加密存储备份凭据和自动备份归档的 Base64url 或十六进制 32 字节密钥。 |
 | `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS` | `false` | 允许在单次导出或备份目标中显式选择明文模式，加密模式仍为默认值。 |
+| `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS` | `false` | 允许备份端点位于私有网络（例如 `10.0.0.0/8`、`192.168.0.0/16` 或 `fd00::/8`），如本地 S3 兼容服务或 WebDAV 共享。仍然要求 HTTPS，并始终拒绝回环、链路本地和未指定地址。 |
 | `LIGHTBWS_IP_HEADER` | 无 | 反向代理传递客户端地址的请求头，例如 `X-Real-IP`。用于登录失败日志和登录限流。仅在所有请求都经过该代理时设置。参见 [fail2ban](docs/fail2ban.md)。 |
 | `LIGHTBWS_LOG_FILE` | 无 | 额外将纯文本日志追加写入此文件，例如供 fail2ban 读取。 |
 | `LIGHTBWS_SECRET_HISTORY_LIMIT` | `20` | 每个密钥保留的历史版本数量，取值 `0` 至 `1000`。设为 `0` 时停止记录新版本，但不会删除已有历史。详见[密钥版本历史](#密钥版本历史)。 |
@@ -220,7 +221,7 @@ LightBWS 按照 Bitwarden Secrets Manager 的模型实现权限系统。系统�
 
 - 在密钥上打开“版本历史”，可以看到每个版本被替换的时间、操作者以及变更的字段。列表不包含任何值；查看某个版本时才会单独读取，并写入一条 `secret.version.read` 审计事件。
 - “恢复此版本”需要对该密钥有写权限。它只恢复名称、值和备注，不改变所属项目和访问策略，并把被替换的当前内容保存为新版本，因此恢复操作本身也可以撤销。SDK 客户端会在下次同步时看到恢复后的值。
-- 查看历史需要对该密钥有读权限。管理员可以在不删除密钥的情况下清空其历史。
+- 查看历史需要对该密钥有读权限。每个版本还会记录被替换时密钥所在的项目，只有能在该项目中读取此密钥（或对密钥有直接授权）的人才能看到该版本，因此把密钥移到范围更大的项目不会泄露它在原项目中的旧值。恢复版本也需要同样的权限。管理员可以在不删除密钥的情况下清空其历史。
 - 每个密钥保留最新的 `LIGHTBWS_SECRET_HISTORY_LIMIT` 个版本（默认 20 个），记录新版本时会丢弃更早的版本。移入回收站不会影响历史；永久删除密钥时历史也会一并删除。
 - 历史与当前密钥的存储方式完全相同，使用组织密钥加密，并随密钥一起包含在备份和导出中。
 
@@ -234,7 +235,9 @@ LightBWS 按照 Bitwarden Secrets Manager 的模型实现权限系统。系统�
 - 开启自动清理后，每小时检查一次，可设置 1 至 3650 天的保留期。
 - 确认后可手动清空全部审计事件。
 
-审计事件只保存操作者、操作、资源标识、结果和时间，不会记录密钥值。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
+审计事件只保存操作者、操作、资源标识、结果和时间，不会记录密钥值。
+
+记录的事件包括：单个密钥读取（`secret.read`）、SDK 批量读取如 `bws secret list` 和同步（`secret.read.bulk`，每个请求一条）、Web 登录和退出（`user.login`、`user.logout`）、导出和导入（`transfer.export`、`transfer.export.plaintext`、`transfer.import`、`transfer.import.replace`）、备份目标的变更、测试和运行（`backup.target.*`、`backup.run`，定时运行的操作者为系统）、访问策略变更（`policy.replace`）以及审计设置变更（`audit.settings.update`；清空日志后会保留一条记录清空者的 `audit.clear` 事件）。密钥页面只列出键名而不含值；显示、复制或编辑值时才单独读取该密钥并记录 `secret.read`。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
 
 ## SDK 和 BWS
 

@@ -53,6 +53,7 @@ impl Fixture {
             log_file: None,
             secret_history_limit: 20,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         let state = AppState::new(db, &config);
         Self {
@@ -132,6 +133,24 @@ async fn failed_web_and_machine_logins_emit_injection_safe_warnings() {
             fixture.request(token_request).await.status(),
             StatusCode::UNAUTHORIZED
         );
+        // Repeated bad machine credentials from one address end in a rate_limited line.
+        for attempt in 0..=30 {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/identity/connect/token")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("x-forwarded-for", "203.0.113.9")
+                .body(Body::from(
+                    "grant_type=client_credentials&scope=api.secrets&client_id=spray&client_secret=wrong",
+                ))
+                .unwrap();
+            let expected = if attempt < 30 {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(fixture.request(request).await.status(), expected);
+        }
     };
     run.with_subscriber(subscriber).await;
 
@@ -139,8 +158,8 @@ async fn failed_web_and_machine_logins_emit_injection_safe_warnings() {
     let lines: Vec<&str> = output.lines().collect();
     assert_eq!(
         lines.len(),
-        2,
-        "expected exactly 2 single-line warnings: {output}"
+        33,
+        "expected exactly 33 single-line warnings: {output}"
     );
     assert!(lines[0].contains(
         r#"WARN lightbws::auth: web login failed ip=203.0.113.7 reason=invalid_credentials username="evil\nWARN "#
@@ -151,5 +170,8 @@ async fn failed_web_and_machine_logins_emit_injection_safe_warnings() {
     assert!(!fields.contains("1.1.1.1"), "forged ip in fields: {fields}");
     assert!(lines[1].contains(
         r#"WARN lightbws::auth: machine login failed ip=203.0.113.8 reason=invalid_credentials client_id="bogus-id""#
+    ));
+    assert!(lines[32].contains(
+        r#"WARN lightbws::auth: machine login failed ip=203.0.113.9 reason=rate_limited client_id="spray""#
     ));
 }

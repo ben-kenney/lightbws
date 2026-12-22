@@ -916,13 +916,16 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
   const [editing, setEditing] = useState<Secret | null>(null)
   const [accessItem, setAccessItem] = useState<Secret | null>(null)
   const [historyItem, setHistoryItem] = useState<Secret | null>(null)
-  const [revealed, setRevealed] = useState<Set<string>>(new Set())
+  // Values of revealed secrets only. The list carries no values; each one is fetched (and
+  // audited) on reveal, copy or edit, and dropped again on hide or reload.
+  const [revealed, setRevealed] = useState<Map<string, string | null>>(new Map())
   const load = useCallback(
     () =>
       Promise.all([api.secrets(), api.projects()])
         .then(([secrets, projects]) => {
           setItems(secrets)
           setProjects(projects)
+          setRevealed(new Map())
         })
         .catch(() => notify(t("genericError"), true))
         .finally(() => setLoading(false)),
@@ -954,6 +957,36 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
   async function copy(value: string) {
     await navigator.clipboard.writeText(value)
     notify(t("copied"))
+  }
+  async function fetchValue(item: Secret) {
+    try {
+      return (await api.secret(item.id)).value
+    } catch (error) {
+      notify(apiErrorText(error, t), true)
+      return undefined
+    }
+  }
+  async function toggleReveal(item: Secret) {
+    if (revealed.has(item.id)) {
+      setRevealed((current) => {
+        const next = new Map(current)
+        next.delete(item.id)
+        return next
+      })
+      return
+    }
+    const value = await fetchValue(item)
+    if (value === undefined) return
+    setRevealed((current) => new Map(current).set(item.id, value))
+  }
+  async function copyValue(item: Secret) {
+    const value = revealed.has(item.id) ? revealed.get(item.id) : await fetchValue(item)
+    if (value !== undefined && value !== null) await copy(value)
+  }
+  async function edit(item: Secret) {
+    const value = await fetchValue(item)
+    if (value === undefined) return
+    setEditing({ ...item, value })
   }
   return (
     <div className="page">
@@ -992,6 +1025,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
               <tbody>
                 {filtered.map((item) => {
                   const isRevealed = revealed.has(item.id)
+                  const revealedValue = revealed.get(item.id)
                   return (
                     <tr key={item.id}>
                       <td>
@@ -1007,8 +1041,8 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                       </td>
                       <td>
                         <div className="copyable-value">
-                          <code className="secret-value">{item.value === null ? "••••••••" : isRevealed ? item.value : "••••••••••••"}</code>
-                          {item.value !== null && <IconButton variant="ghost" label={t("copySecretValue")} icon={<Copy />} onClick={() => void copy(item.value || "")} />}
+                          <code className="secret-value">{!item.hasValue ? "••••••••" : isRevealed && revealedValue != null ? revealedValue : "••••••••••••"}</code>
+                          {item.hasValue && <IconButton variant="ghost" label={t("copySecretValue")} icon={<Copy />} onClick={() => void copyValue(item)} />}
                         </div>
                       </td>
                       <td>{projects.find((project) => project.id === item.projectId)?.name || t("noProject")}</td>
@@ -1018,23 +1052,17 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                       <td>{formatDate(item.updatedAt)}</td>
                       <td>
                         <RowActions>
-                          {item.value !== null && (
+                          {item.hasValue && (
                             <IconButton
                               variant="ghost"
                               label={t(isRevealed ? "hideSecretValue" : "revealSecretValue")}
                               icon={<KeyRound />}
-                              onClick={() =>
-                                setRevealed((current) => {
-                                  const next = new Set(current)
-                                  next.has(item.id) ? next.delete(item.id) : next.add(item.id)
-                                  return next
-                                })
-                              }
+                              onClick={() => void toggleReveal(item)}
                             />
                           )}
                           {isAdmin && <IconButton variant="ghost" label={t("manageAccess")} icon={<ShieldCheck />} onClick={() => setAccessItem(item)} />}
                           <IconButton variant="ghost" label={t("secretHistory")} icon={<History />} onClick={() => setHistoryItem(item)} />
-                          {item.permissions.write && <IconButton variant="ghost" label={t("edit")} icon={<Pencil />} onClick={() => setEditing(item)} />}
+                          {item.permissions.write && <IconButton variant="ghost" label={t("edit")} icon={<Pencil />} onClick={() => void edit(item)} />}
                           {item.permissions.write && <IconButton variant="ghost" label={t("delete")} icon={<Trash2 />} onClick={() => void remove(item)} />}
                         </RowActions>
                       </td>
@@ -3801,7 +3829,7 @@ function textValidation(value: string, max: number, requirement: MessageKey, t: 
 
 function passwordValidation(value: string, t: (key: MessageKey) => string) {
   if (!value) return t("requiredField")
-  if ([...value].length < 6 || [...value].length > 4096 || hasControlCharacter(value)) return t("passwordRequirement")
+  if ([...value].length < 12 || [...value].length > 4096 || hasControlCharacter(value)) return t("passwordRequirement")
   return undefined
 }
 

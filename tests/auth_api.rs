@@ -45,6 +45,7 @@ impl Fixture {
             log_file: None,
             secret_history_limit: 20,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         let state = AppState::new(db, &config);
         Self {
@@ -220,6 +221,67 @@ async fn rate_limit_follows_the_configured_client_ip_header() {
     assert_eq!(
         attempt("198.51.100.2", "test-password-123").await.status(),
         StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn one_address_cannot_spray_many_usernames_or_machine_credentials() {
+    let fixture = Fixture::with_ip_header(Some(HeaderName::from_static("x-real-ip"))).await;
+    let login = |client: &'static str, username: String| {
+        let mut request = json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            json!({ "username": username, "password": "wrong-password" }),
+            None,
+            None,
+        );
+        request
+            .headers_mut()
+            .insert("x-real-ip", client.parse().unwrap());
+        fixture.request(request)
+    };
+    for index in 0..30 {
+        assert_eq!(
+            login("198.51.100.1", format!("user-{index}"))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login("198.51.100.1", "user-new".into()).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        login("198.51.100.2", "user-new".into()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let token = |client: &'static str| {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/identity/connect/token")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-real-ip", client)
+            .body(Body::from(
+                "grant_type=client_credentials&scope=api.secrets&client_id=bogus&client_secret=wrong",
+            ))
+            .unwrap();
+        fixture.request(request)
+    };
+    for _ in 0..30 {
+        assert_eq!(
+            token("198.51.100.3").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        token("198.51.100.3").await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        token("198.51.100.4").await.status(),
+        StatusCode::UNAUTHORIZED
     );
 }
 

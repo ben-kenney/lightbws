@@ -26,7 +26,10 @@ pub struct WebSecret {
     pub id: Uuid,
     pub project_id: Option<Uuid>,
     pub key: String,
+    /// Present on single-secret responses only. Lists leave it out (see [`Self::summary`]).
     pub value: Option<String>,
+    /// Whether the secret has a value, so a list can show a mask without carrying the value.
+    pub has_value: bool,
     pub note: String,
     pub sdk_encrypted: bool,
     pub deleted_at: Option<i64>,
@@ -379,8 +382,24 @@ impl SecretRepository {
 }
 
 impl WebSecret {
-    pub fn from_model(value: secret::Model, key: &OrganizationKey) -> Result<Self, AppError> {
+    /// The secret without its value, for list responses. The value is never decrypted, so
+    /// opening a list does not pull every secret into the browser.
+    pub fn summary(mut value: secret::Model, key: &OrganizationKey) -> Result<Self, AppError> {
+        let has_value = value.value_plain.is_some() || value.value_cipher.is_some();
+        value.value_plain = None;
+        value.value_cipher = None;
+        let mut summary = Self::from_model(value, key)?;
+        summary.has_value = has_value;
+        Ok(summary)
+    }
+
+    pub fn from_model(mut value: secret::Model, key: &OrganizationKey) -> Result<Self, AppError> {
         let sdk_encrypted = value.key_cipher.is_some();
+        let plain_value = match (value.value_plain.take(), value.value_cipher.take()) {
+            (Some(value), _) => Some(value),
+            (_, Some(cipher)) => key.decrypt(&cipher).ok(),
+            _ => None,
+        };
         Ok(Self {
             id: Uuid::parse_str(&value.id).map_err(AppError::internal)?,
             project_id: value
@@ -394,11 +413,8 @@ impl WebSecret {
                     .unwrap_or_else(|_| "Encrypted SDK secret".into()),
                 _ => return Err(AppError::internal(anyhow::anyhow!("secret key missing"))),
             },
-            value: match (value.value_plain, value.value_cipher) {
-                (Some(value), _) => Some(value),
-                (_, Some(cipher)) => key.decrypt(&cipher).ok(),
-                _ => None,
-            },
+            has_value: plain_value.is_some(),
+            value: plain_value,
             note: match (value.note_plain, value.note_cipher) {
                 (Some(note), _) => note,
                 (_, Some(cipher)) => key.decrypt(&cipher).unwrap_or_default(),

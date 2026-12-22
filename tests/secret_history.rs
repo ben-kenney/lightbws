@@ -84,6 +84,7 @@ impl Fixture {
             log_file: None,
             secret_history_limit: limit,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             _data: data,
@@ -137,6 +138,18 @@ impl Fixture {
     }
 
     async fn update(&self, session: &Session, key: &str, value: &str, note: &str) {
+        self.update_in(session, self.project_id, key, value, note)
+            .await;
+    }
+
+    async fn update_in(
+        &self,
+        session: &Session,
+        project_id: Uuid,
+        key: &str,
+        value: &str,
+        note: &str,
+    ) {
         let response = self
             .call(
                 Method::PUT,
@@ -145,7 +158,7 @@ impl Fixture {
                     "key": key,
                     "value": value,
                     "note": note,
-                    "projectId": self.project_id
+                    "projectId": project_id
                 })),
                 session,
             )
@@ -173,6 +186,22 @@ impl Fixture {
                 &format!("/api/v1/secrets/{}/access", self.secret_id),
                 Some(json!({
                     "users": [{ "granteeId": self.member_id, "read": true, "write": write }],
+                    "groups": [],
+                    "machines": []
+                })),
+                admin,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    async fn grant_member_project(&self, admin: &Session, project: Uuid) {
+        let response = self
+            .call(
+                Method::PUT,
+                &format!("/api/v1/projects/{project}/access"),
+                Some(json!({
+                    "users": [{ "granteeId": self.member_id, "read": true, "write": true }],
                     "groups": [],
                     "machines": []
                 })),
@@ -492,6 +521,120 @@ async fn trash_keeps_history_and_purge_removes_it() {
         scalar(&fixture.db, "SELECT COUNT(*) AS value FROM secret_versions").await,
         0
     );
+}
+
+#[tokio::test]
+async fn trashed_secrets_cannot_be_edited_or_rolled_back() {
+    let fixture = Fixture::new().await;
+    let admin = fixture.login("admin").await;
+    fixture
+        .update(&admin, "DATABASE_URL", "second", "note")
+        .await;
+    let secret_path = format!("/api/v1/secrets/{}", fixture.secret_id);
+    let trashed = fixture
+        .call(Method::DELETE, &secret_path, None, &admin)
+        .await;
+    assert_eq!(trashed.status(), StatusCode::NO_CONTENT);
+
+    let edit = fixture
+        .call(
+            Method::PUT,
+            &secret_path,
+            Some(json!({
+                "key": "DATABASE_URL",
+                "value": "changed-in-trash",
+                "note": "",
+                "projectId": fixture.project_id
+            })),
+            &admin,
+        )
+        .await;
+    assert_eq!(edit.status(), StatusCode::NOT_FOUND);
+    let rollback = fixture
+        .call(
+            Method::POST,
+            &format!("{secret_path}/versions/1/restore"),
+            None,
+            &admin,
+        )
+        .await;
+    assert_eq!(rollback.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM secret_versions").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn moving_a_secret_does_not_open_up_versions_from_its_old_project() {
+    let fixture = Fixture::new().await;
+    let admin = fixture.login("admin").await;
+    let member = fixture.login("member").await;
+    let wide = ProjectRepository::new(fixture.db.clone())
+        .create_sdk("Wide")
+        .await
+        .expect("project");
+    fixture.grant_member_project(&admin, wide.id).await;
+
+    // Version 1 is stored under Application, the project the member cannot read.
+    fixture
+        .update(&admin, "DATABASE_URL", "restricted-second", "note")
+        .await;
+    let secret_path = format!("/api/v1/secrets/{}", fixture.secret_id);
+    let moved = fixture
+        .call(
+            Method::PUT,
+            &secret_path,
+            Some(json!({
+                "key": "DATABASE_URL",
+                "value": "wide-value",
+                "note": "note",
+                "projectId": wide.id
+            })),
+            &admin,
+        )
+        .await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    assert_eq!(fixture.versions(&admin).await.len(), 2);
+
+    // The member can read the secret now, but none of the values it had in Application.
+    let current = fixture.call(Method::GET, &secret_path, None, &member).await;
+    assert_eq!(current.status(), StatusCode::OK);
+    assert!(fixture.versions(&member).await.is_empty());
+    for version in [1, 2] {
+        let detail = fixture
+            .call(
+                Method::GET,
+                &format!("{secret_path}/versions/{version}"),
+                None,
+                &member,
+            )
+            .await;
+        assert_eq!(detail.status(), StatusCode::NOT_FOUND);
+        let restore = fixture
+            .call(
+                Method::POST,
+                &format!("{secret_path}/versions/{version}/restore"),
+                None,
+                &member,
+            )
+            .await;
+        assert_eq!(restore.status(), StatusCode::NOT_FOUND);
+    }
+
+    // Edits made in the new project are visible to its readers.
+    fixture
+        .update_in(&member, wide.id, "DATABASE_URL", "member-edit", "note")
+        .await;
+    let visible = fixture.versions(&member).await;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["version"], 3);
+
+    // With read access to the old project, the earlier versions appear.
+    fixture
+        .grant_member_project(&admin, fixture.project_id)
+        .await;
+    assert_eq!(fixture.versions(&member).await.len(), 3);
 }
 
 #[tokio::test]

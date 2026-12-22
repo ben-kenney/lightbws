@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppState,
+    api::{organization_id, record_event},
     auth::{MutationSession, require_admin},
     crypto::MasterKey,
+    domain::audit::AuditActor,
     domain::transfer::{
         ArchiveKind, BackupScopes, ImportSummary, decode_plain_backup, decrypt_backup,
         decrypt_portable, dump_database_scoped, encode_plain_backup, encrypt_portable,
@@ -90,6 +92,20 @@ async fn export(
             ),
         )
     };
+    // A full copy of the instance leaves with this response, so record who took it.
+    record_event(
+        &state,
+        AuditActor::User(session.0.user_id),
+        if input.plaintext {
+            "transfer.export.plaintext"
+        } else {
+            "transfer.export"
+        },
+        "organization",
+        organization_id(),
+        "allowed",
+    )
+    .await?;
     let mut response = Response::new(Body::from(payload));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
@@ -152,6 +168,19 @@ async fn import(
         &plaintext,
         input.replace,
         state.allow_plaintext_backups,
+    )
+    .await?;
+    record_event(
+        &state,
+        AuditActor::User(session.0.user_id),
+        if input.replace {
+            "transfer.import.replace"
+        } else {
+            "transfer.import"
+        },
+        "organization",
+        organization_id(),
+        "changed",
     )
     .await?;
     Ok(Json(ImportResponse { imported }))

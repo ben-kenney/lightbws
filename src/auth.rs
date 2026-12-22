@@ -1,7 +1,4 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    time::{Duration, Instant},
-};
+use std::{net::SocketAddr, sync::LazyLock};
 
 use axum::{
     Json,
@@ -23,10 +20,12 @@ use crate::{
     client_ip::{self, FailureReason, LoginKind},
     db::entities::session,
     domain::{
+        audit::{AuditActor, AuditRepository},
         now,
-        users::{PublicUser, Role, UserRepository, verify_password},
+        users::{PublicUser, Role, UserRepository, hash_password, verify_password},
     },
     error::AppError,
+    rate_limit,
 };
 
 const SESSION_COOKIE: &str = "lightbws_session";
@@ -89,33 +88,44 @@ pub async fn login(
     let refuse = |reason| {
         client_ip::log_login_failure(LoginKind::Web, client, reason, &input.username);
     };
-    let rate_key = login_rate_key(&input.username, client);
-    if let Err(error) = check_login_rate(&state, &rate_key).await {
+    let limits = &state.login_limits;
+    let account_key = rate_limit::account_key(&input.username, client);
+    let address_key = rate_limit::address_key(client);
+    if !limits.account.check(&account_key) || !limits.address.check(&address_key) {
         refuse(FailureReason::RateLimited);
-        return Err(error);
+        return Err(AppError::RateLimited);
     }
-    let repository = UserRepository::new(state.db.clone());
-    let model = match repository.find_login(&input.username).await {
-        Ok(model) => model,
-        Err(_) => {
-            record_login_failure(&state, &rate_key).await;
-            refuse(FailureReason::InvalidCredentials);
-            return Err(AppError::Unauthorized);
-        }
-    };
-    let hash = model.password_hash.clone();
-    let password = input.password;
-    let valid = tokio::task::spawn_blocking(move || verify_password(&hash, &password))
-        .await
-        .map_err(AppError::internal)?;
-    if !valid || model.disabled {
-        record_login_failure(&state, &rate_key).await;
+    let fail = || {
+        limits.account.record_failure(&account_key);
+        limits.address.record_failure(&address_key);
         refuse(FailureReason::InvalidCredentials);
-        return Err(AppError::Unauthorized);
-    }
-    clear_login_failures(&state, &rate_key).await;
+        AppError::Unauthorized
+    };
+    let repository = UserRepository::new(state.db.clone());
+    // An unknown username still pays for one Argon2 verification, so response time does not
+    // reveal which usernames exist. Disabled accounts are verified too, for the same reason.
+    let model = repository.find_login(&input.username).await.ok();
+    let hash = model.as_ref().map(|model| model.password_hash.clone());
+    let password = input.password.clone();
+    let valid =
+        tokio::task::spawn_blocking(move || verify_login_password(hash.as_deref(), &password))
+            .await
+            .map_err(AppError::internal)?;
+    let Some(model) = model.filter(|model| valid && !model.disabled) else {
+        return Err(fail());
+    };
+    limits.account.clear(&account_key);
     let user = repository.record_login(model).await?;
     let (token, csrf_token) = create_session(&state, user.id).await?;
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::User(user.id),
+            "user.login",
+            "user",
+            Some(user.id),
+            "allowed",
+        )
+        .await?;
     let cookie = Cookie::build((SESSION_COOKIE, token))
         .path("/")
         .http_only(true)
@@ -155,6 +165,15 @@ pub async fn logout(
 ) -> Result<impl IntoResponse, AppError> {
     session::Entity::delete_by_id(mutation.0.session_digest)
         .exec(state.db.connection())
+        .await?;
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::User(mutation.0.user_id),
+            "user.logout",
+            "user",
+            Some(mutation.0.user_id),
+            "allowed",
+        )
         .await?;
     let expired = Cookie::build((SESSION_COOKIE, ""))
         .path("/")
@@ -306,49 +325,40 @@ fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-fn login_rate_key(username: &str, client: Option<IpAddr>) -> String {
-    format!(
-        "{}|{}",
-        username.trim().to_lowercase(),
-        client.map_or_else(|| "unknown".into(), |client| client.to_string())
-    )
-}
+/// A valid Argon2 hash of a random password, verified against when the username is unknown so
+/// that both paths cost the same. Built with the same parameters as real password hashes.
+static DUMMY_PASSWORD_HASH: LazyLock<String> = LazyLock::new(|| {
+    let mut password = [0_u8; 32];
+    rand::rng()
+        .try_fill_bytes(&mut password)
+        .expect("operating system random source");
+    hash_password(&URL_SAFE_NO_PAD.encode(password)).expect("dummy password hash")
+});
 
-async fn check_login_rate(state: &AppState, key: &str) -> Result<(), AppError> {
-    let mut failures = state.login_failures.lock().await;
-    let cutoff = Instant::now() - Duration::from_secs(60);
-    failures.retain(|_, attempts| {
-        while attempts.front().is_some_and(|time| *time < cutoff) {
-            attempts.pop_front();
+/// Verifies `password` against `hash`, or against a dummy hash when there is no such user.
+/// Returns `false` whenever `hash` is `None`.
+fn verify_login_password(hash: Option<&str>, password: &str) -> bool {
+    match hash {
+        Some(hash) => verify_password(hash, password),
+        None => {
+            let _ = verify_password(&DUMMY_PASSWORD_HASH, password);
+            false
         }
-        !attempts.is_empty()
-    });
-    if failures
-        .get(key)
-        .is_some_and(|attempts| attempts.len() >= 8)
-    {
-        return Err(AppError::RateLimited);
-    }
-    Ok(())
-}
-
-async fn record_login_failure(state: &AppState, key: &str) {
-    let mut failures = state.login_failures.lock().await;
-    if failures.len() >= 4096
-        && !failures.contains_key(key)
-        && let Some(oldest) = failures
-            .iter()
-            .min_by_key(|(_, attempts)| attempts.front().copied())
-            .map(|(key, _)| key.clone())
-    {
-        failures.remove(&oldest);
-    }
-    let attempts = failures.entry(key.to_owned()).or_default();
-    if attempts.len() < 8 {
-        attempts.push_back(Instant::now());
     }
 }
 
-async fn clear_login_failures(state: &AppState, key: &str) {
-    state.login_failures.lock().await.remove(key);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_users_are_verified_against_a_real_argon2_hash() {
+        let real = hash_password("correct horse").unwrap();
+        let prefix = |hash: &str| hash.rsplitn(3, '$').nth(2).unwrap().to_owned();
+        assert_eq!(prefix(&DUMMY_PASSWORD_HASH), prefix(&real));
+        assert!(argon2::PasswordHash::new(&DUMMY_PASSWORD_HASH).is_ok());
+        assert!(!verify_login_password(None, "correct horse"));
+        assert!(verify_login_password(Some(&real), "correct horse"));
+        assert!(!verify_login_password(Some(&real), "wrong"));
+    }
 }

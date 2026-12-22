@@ -6,15 +6,12 @@ pub mod crypto;
 pub mod db;
 pub mod domain;
 pub mod error;
+pub mod rate_limit;
 pub mod sdk_crypto;
 pub mod sdk_models;
 pub mod web;
 
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-    time::Instant,
-};
+use std::sync::Arc;
 
 use axum::{
     Router,
@@ -22,7 +19,7 @@ use axum::{
     http::{HeaderName, HeaderValue},
     routing::get,
 };
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tower_http::{
     catch_panic::CatchPanicLayer, compression::CompressionLayer, limit::RequestBodyLimitLayer,
     set_header::SetResponseHeaderLayer, trace::TraceLayer,
@@ -35,10 +32,11 @@ use crate::{config::Config, db::Database};
 pub struct AppState {
     pub db: Database,
     pub cookie_secure: bool,
-    pub(crate) login_failures: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    pub(crate) login_limits: Arc<rate_limit::LoginLimits>,
     pub backup_permits: Arc<Semaphore>,
     pub master_key: MasterKey,
     pub allow_plaintext_backups: bool,
+    pub allow_private_backup_targets: bool,
     pub(crate) ip_header: Option<HeaderName>,
 }
 
@@ -47,10 +45,11 @@ impl AppState {
         Self {
             db,
             cookie_secure: config.cookie_secure,
-            login_failures: Arc::new(Mutex::new(HashMap::new())),
+            login_limits: Arc::new(rate_limit::LoginLimits::default()),
             backup_permits: Arc::new(Semaphore::new(1)),
             master_key: MasterKey::random().expect("operating system random source"),
             allow_plaintext_backups: config.allow_plaintext_backups,
+            allow_private_backup_targets: config.allow_private_backup_targets,
             ip_header: config.ip_header.clone(),
         }
     }

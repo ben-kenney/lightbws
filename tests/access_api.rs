@@ -60,6 +60,7 @@ impl Fixture {
             log_file: None,
             secret_history_limit: 20,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             _data: data,
