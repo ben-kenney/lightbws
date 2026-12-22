@@ -1,3 +1,12 @@
+//! Audit log.
+//!
+//! Failure policy: an event that hands data out (any `*.read*` action and `transfer.export*`) is
+//! recorded before the data leaves, and if it cannot be recorded the request fails, so nothing is
+//! disclosed unaudited. For every other event the change it describes has already been committed
+//! by the time it is recorded; a failed write there is logged at error level and the request still
+//! succeeds, because answering 500 for a change that did happen invites a retry that applies it
+//! twice.
+
 use std::time::Duration;
 
 use sea_orm::{
@@ -75,7 +84,7 @@ impl AuditRepository {
         resource_id: Option<Uuid>,
         outcome: &str,
     ) -> Result<(), AppError> {
-        record_in(
+        let result = record_in(
             self.db.connection(),
             actor,
             action,
@@ -83,7 +92,19 @@ impl AuditRepository {
             resource_id,
             outcome,
         )
-        .await
+        .await;
+        match result {
+            Err(error) if !discloses_data(action) => {
+                tracing::error!(
+                    error = %error,
+                    action,
+                    resource_kind,
+                    "audit event could not be recorded after the change was applied"
+                );
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// Clears the whole log and records, in the same transaction, who cleared it, so the log is
@@ -91,6 +112,11 @@ impl AuditRepository {
     pub async fn clear_by(&self, actor: AuditActor) -> Result<u64, AppError> {
         self.delete_events(None, Some(actor)).await
     }
+}
+
+/// Whether an action hands data out, so its audit record must exist before the data is returned.
+fn discloses_data(action: &str) -> bool {
+    action.split('.').any(|part| part == "read") || action.starts_with("transfer.export")
 }
 
 async fn record_in(
@@ -350,4 +376,32 @@ fn validate_label(value: &str, label: &str, max_len: usize) -> Result<String, Ap
         return Err(AppError::Validation(format!("{label} is invalid")));
     }
     Ok(value.into())
+}
+
+#[cfg(test)]
+mod failure_policy_tests {
+    use super::discloses_data;
+
+    #[test]
+    fn reads_and_exports_fail_closed_and_changes_do_not() {
+        for action in [
+            "secret.read",
+            "secret.read.bulk",
+            "secret.version.read",
+            "project.read",
+            "transfer.export",
+            "transfer.export.plaintext",
+        ] {
+            assert!(discloses_data(action), "{action}");
+        }
+        for action in [
+            "secret.update",
+            "secret.version.restore",
+            "policy.replace",
+            "user.login",
+            "transfer.import",
+        ] {
+            assert!(!discloses_data(action), "{action}");
+        }
+    }
 }

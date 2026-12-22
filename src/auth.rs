@@ -21,7 +21,10 @@ use uuid::Uuid;
 use crate::{
     AppState,
     client_ip::{self, FailureReason, LoginKind},
-    db::entities::session,
+    db::{
+        Database,
+        entities::{login_challenge, machine_session, session},
+    },
     domain::{
         audit::{AuditActor, AuditRepository},
         now,
@@ -264,29 +267,12 @@ pub(crate) async fn session_response(
             "allowed",
         )
         .await?;
-    let cookie = Cookie::build((SESSION_COOKIE, token))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .secure(state.cookie_secure)
-        .max_age(cookie::time::Duration::seconds(SESSION_TTL_SECONDS))
-        .build();
-    let mut response_headers = HeaderMap::new();
-    response_headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&cookie.to_string()).map_err(AppError::internal)?,
-    );
-    let csrf_cookie = Cookie::build((CSRF_COOKIE, csrf_token.clone()))
-        .path("/")
-        .http_only(false)
-        .same_site(SameSite::Strict)
-        .secure(state.cookie_secure)
-        .max_age(cookie::time::Duration::seconds(SESSION_TTL_SECONDS))
-        .build();
-    response_headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&csrf_cookie.to_string()).map_err(AppError::internal)?,
-    );
+    let response_headers = session_cookies(
+        state,
+        &token,
+        &csrf_token,
+        cookie::time::Duration::seconds(SESSION_TTL_SECONDS),
+    )?;
     let two_factor_enrollment_required = enrollment_required(state, &user);
     Ok((
         response_headers,
@@ -323,27 +309,76 @@ pub async fn logout(
             "allowed",
         )
         .await?;
-    let expired = Cookie::build((SESSION_COOKIE, ""))
+    let headers = session_cookies(&state, "", "", cookie::time::Duration::ZERO)?;
+    Ok((headers, axum::http::StatusCode::NO_CONTENT))
+}
+
+/// Builds the session and CSRF cookies. Sign-in and sign-out both use it, so the cookies that
+/// clear a session always carry the same attributes as the ones that set it.
+fn session_cookies(
+    state: &AppState,
+    session_token: &str,
+    csrf_token: &str,
+    max_age: cookie::time::Duration,
+) -> Result<HeaderMap, AppError> {
+    let session_cookie = Cookie::build((SESSION_COOKIE, session_token))
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
-        .max_age(cookie::time::Duration::ZERO)
+        .secure(state.cookie_secure)
+        .max_age(max_age)
+        .build();
+    let csrf_cookie = Cookie::build((CSRF_COOKIE, csrf_token))
+        .path("/")
+        .http_only(false)
+        .same_site(SameSite::Strict)
+        .secure(state.cookie_secure)
+        .max_age(max_age)
         .build();
     let mut headers = HeaderMap::new();
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&expired.to_string()).map_err(AppError::internal)?,
-    );
-    let csrf_expired = Cookie::build((CSRF_COOKIE, ""))
-        .path("/")
-        .same_site(SameSite::Strict)
-        .max_age(cookie::time::Duration::ZERO)
-        .build();
-    headers.append(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&csrf_expired.to_string()).map_err(AppError::internal)?,
-    );
-    Ok((headers, axum::http::StatusCode::NO_CONTENT))
+    for cookie in [session_cookie, csrf_cookie] {
+        headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie.to_string()).map_err(AppError::internal)?,
+        );
+    }
+    Ok(headers)
+}
+
+/// Deletes expired web sessions, machine sessions and sign-in challenges. Returns how many rows
+/// were removed.
+pub async fn purge_expired_sessions(db: &Database) -> Result<u64, AppError> {
+    let connection = db.connection();
+    let cutoff = now();
+    let mut removed = session::Entity::delete_many()
+        .filter(session::Column::ExpiresAt.lte(cutoff))
+        .exec(connection)
+        .await?
+        .rows_affected;
+    removed += machine_session::Entity::delete_many()
+        .filter(machine_session::Column::ExpiresAt.lte(cutoff))
+        .exec(connection)
+        .await?
+        .rows_affected;
+    removed += login_challenge::Entity::delete_many()
+        .filter(login_challenge::Column::ExpiresAt.lte(cutoff))
+        .exec(connection)
+        .await?
+        .rows_affected;
+    Ok(removed)
+}
+
+/// Purges expired sessions once an hour, so they do not pile up on instances where people or
+/// machines rarely sign in.
+pub async fn session_cleanup_scheduler(db: Database) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        if let Err(error) = purge_expired_sessions(&db).await {
+            tracing::warn!(error = %error, "session cleanup failed");
+        }
+    }
 }
 
 pub async fn revoke_user_sessions(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
@@ -487,10 +522,6 @@ impl FromRequestParts<AppState> for MutationSession {
 }
 
 async fn create_session(state: &AppState, user_id: Uuid) -> Result<(String, String), AppError> {
-    session::Entity::delete_many()
-        .filter(session::Column::ExpiresAt.lte(now()))
-        .exec(state.db.connection())
-        .await?;
     let token = random_token()?;
     let csrf_token = random_token()?;
     session::ActiveModel {
