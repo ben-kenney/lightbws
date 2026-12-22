@@ -1527,6 +1527,7 @@ function MachineOperationsDialog({ machine, onClose, notify }: { machine: Machin
                   <thead>
                     <tr>
                       <th>{t("tokenName")}</th>
+                      <th>{t("dateCreated")}</th>
                       <th>{t("expires")}</th>
                       <th>{t("lastUsed")}</th>
                       <th>{t("status")}</th>
@@ -1541,6 +1542,7 @@ function MachineOperationsDialog({ machine, onClose, notify }: { machine: Machin
                           <td>
                             <strong>{token.name}</strong>
                           </td>
+                          <td>{formatDate(token.createdAt)}</td>
                           <td>{token.expiresAt ? formatDate(token.expiresAt) : t("never")}</td>
                           <td>{token.lastUsedAt ? formatDate(token.lastUsedAt) : t("never")}</td>
                           <td>
