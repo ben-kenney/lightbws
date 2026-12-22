@@ -63,6 +63,15 @@ Secret create/update accepts the generated SDK field:
 }
 ```
 
+Only compatibility (manager) accounts may use this field to change who has access. The official SDK
+and `bws` always leave it `null`; a missing, `null` or all-empty value leaves the secret's grants
+unchanged. For any other machine a non-empty value is refused with `403`, so write access to a
+secret never lets a machine grant or revoke access for other principals. In the same way, a regular
+machine may move a secret into another project it can write to, but may not take a secret out of its
+project (an update without `projectIds` for a secret that has a project returns `403`), and an update
+to a secret in the trash returns `404`. The Web API also refuses edits and version restores for
+trashed secrets until they are restored.
+
 The generated Bitwarden access-policy routes implemented from the local SDK source are:
 
 - `GET /api/organizations/{id}/access-policies/people/potential-grantees`

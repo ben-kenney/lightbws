@@ -302,7 +302,7 @@ async fn update_secret(
     Json(input): Json<SecretInput>,
 ) -> Result<Json<WebSecret>, AppError> {
     let repository = SecretRepository::new(state.db.clone());
-    let existing = repository.get(id).await?;
+    let existing = active_secret(&repository, id).await?;
     let access = AccessRepository::new(state.db.clone());
     access
         .user_secret(mutation.0.user_id, mutation.0.user.role, &existing)
@@ -409,7 +409,7 @@ async fn restore_secret_version(
     mutation: MutationSession,
 ) -> Result<Json<WebSecret>, AppError> {
     let repository = SecretRepository::new(state.db.clone());
-    let existing = repository.get(id).await?;
+    let existing = active_secret(&repository, id).await?;
     let permissions = AccessRepository::new(state.db.clone())
         .user_secret(mutation.0.user_id, mutation.0.user.role, &existing)
         .await?;
@@ -449,6 +449,19 @@ async fn clear_secret_history(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Loads a secret that is not in the trash. Trashed secrets have to be restored before
+/// they can be edited or rolled back.
+async fn active_secret(
+    repository: &SecretRepository,
+    id: Uuid,
+) -> Result<crate::db::entities::secret::Model, AppError> {
+    let model = repository.get(id).await?;
+    if model.deleted_at.is_some() {
+        return Err(AppError::NotFound);
+    }
+    Ok(model)
 }
 
 async fn require_secret_write(

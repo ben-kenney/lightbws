@@ -453,14 +453,14 @@ async fn create_secret(
     } else if !access.machine_has_any_write(&auth.machine).await? {
         return Err(AppError::Forbidden);
     }
-    let policies = input.access_policies_requests;
+    let policies = policy_change(&auth, input.access_policies_requests)?;
     let model = SecretRepository::new(state.db.clone())
         .create_cipher(input.key, input.value, input.note, project_id)
         .await?;
     let id = Uuid::parse_str(&model.id).map_err(AppError::internal)?;
     if let Some(policies) = policies {
         AccessRepository::new(state.db.clone())
-            .replace_secret(id, &sdk_policy(policies))
+            .replace_secret(id, &policies)
             .await?;
     }
     record_machine_event(
@@ -486,26 +486,33 @@ async fn update_secret(
     let repository =
         SecretRepository::new(state.db.clone()).acting_as(AuditActor::Machine(auth.machine.id));
     let existing = repository.get(id).await?;
+    if existing.deleted_at.is_some() {
+        return Err(AppError::NotFound);
+    }
     AccessRepository::new(state.db.clone())
         .machine_secret(&auth.machine, &existing)
         .await?
         .require_write()?;
     let project_id = single_project(input.project_ids)?;
-    if existing.project_id != project_id.map(|id| id.to_string())
-        && let Some(project_id) = project_id
-    {
-        AccessRepository::new(state.db.clone())
-            .machine_project(&auth.machine, project_id)
-            .await?
-            .require_write()?;
+    if existing.project_id != project_id.map(|id| id.to_string()) {
+        match project_id {
+            Some(project_id) => AccessRepository::new(state.db.clone())
+                .machine_project(&auth.machine, project_id)
+                .await?
+                .require_write()?,
+            // Taking a secret out of its project changes who can reach it, which only
+            // managers may do (the web API reserves it for administrators).
+            None if !auth.machine.compatibility_account => return Err(AppError::Forbidden),
+            None => {}
+        }
     }
-    let policies = input.access_policies_requests;
+    let policies = policy_change(&auth, input.access_policies_requests)?;
     let model = repository
         .update_cipher(id, input.key, input.value, input.note, project_id)
         .await?;
     if let Some(policies) = policies {
         AccessRepository::new(state.db.clone())
-            .replace_secret(id, &sdk_policy(policies))
+            .replace_secret(id, &policies)
             .await?;
     }
     record_machine_event(
@@ -673,6 +680,29 @@ fn single_project(ids: Option<Vec<Uuid>>) -> Result<Option<Uuid>, AppError> {
         ));
     }
     Ok(ids.into_iter().next())
+}
+
+/// Decides what to do with the `accessPoliciesRequests` field of a secret create or update.
+///
+/// The official SDK and `bws` never send it (they always leave it `null`), so a missing
+/// or empty value is treated as "leave access unchanged". Only manager accounts may use
+/// it to change who has access; for everyone else a non-empty policy is refused, because
+/// write access to a secret must not let a machine grant or revoke other principals.
+fn policy_change(
+    auth: &SdkAuth,
+    input: Option<SecretAccessPoliciesRequests>,
+) -> Result<Option<AccessPolicyInput>, AppError> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let policy = sdk_policy(input);
+    if policy.users.is_empty() && policy.groups.is_empty() && policy.machines.is_empty() {
+        return Ok(None);
+    }
+    if !auth.machine.compatibility_account {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Some(policy))
 }
 
 fn sdk_policy(input: SecretAccessPoliciesRequests) -> AccessPolicyInput {

@@ -495,6 +495,48 @@ async fn trash_keeps_history_and_purge_removes_it() {
 }
 
 #[tokio::test]
+async fn trashed_secrets_cannot_be_edited_or_rolled_back() {
+    let fixture = Fixture::new().await;
+    let admin = fixture.login("admin").await;
+    fixture
+        .update(&admin, "DATABASE_URL", "second", "note")
+        .await;
+    let secret_path = format!("/api/v1/secrets/{}", fixture.secret_id);
+    let trashed = fixture
+        .call(Method::DELETE, &secret_path, None, &admin)
+        .await;
+    assert_eq!(trashed.status(), StatusCode::NO_CONTENT);
+
+    let edit = fixture
+        .call(
+            Method::PUT,
+            &secret_path,
+            Some(json!({
+                "key": "DATABASE_URL",
+                "value": "changed-in-trash",
+                "note": "",
+                "projectId": fixture.project_id
+            })),
+            &admin,
+        )
+        .await;
+    assert_eq!(edit.status(), StatusCode::NOT_FOUND);
+    let rollback = fixture
+        .call(
+            Method::POST,
+            &format!("{secret_path}/versions/1/restore"),
+            None,
+            &admin,
+        )
+        .await;
+    assert_eq!(rollback.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM secret_versions").await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn legacy_key_migration_re_encrypts_history() {
     let data = tempfile::tempdir().expect("tempdir");
     let path = data.path().join("legacy.sqlite3");
