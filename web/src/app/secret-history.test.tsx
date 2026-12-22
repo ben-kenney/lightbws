@@ -91,6 +91,20 @@ describe("secret version history", () => {
     mocks.restoreSecretVersion.mockResolvedValue({ ...secret, value: "earlier-value" })
   })
 
+  it("labels each table cell with its column name for the narrow-screen card layout", async () => {
+    history.replaceState(null, "", "/#secrets")
+    render(
+      <Providers>
+        <App />
+      </Providers>,
+    )
+    const key = await screen.findByText("DATABASE_URL")
+    const cells = Array.from(key.closest("tr")!.cells)
+    const headers = Array.from(key.closest("table")!.tHead!.rows[0].cells, (cell) => cell.textContent)
+    expect(cells.map((cell) => cell.dataset.label)).toEqual(headers)
+    expect(cells[1].dataset.label).toBe("Value")
+  })
+
   it("lists versions without values, reveals one on request and restores after confirmation", async () => {
     history.replaceState(null, "", "/#secrets")
     render(
