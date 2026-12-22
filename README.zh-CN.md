@@ -130,6 +130,7 @@ export LIGHTBWS_ADMIN_PASSWORD='replace-with-a-long-password'
 | `LIGHTBWS_COOKIE_SECURE` | `false` | 要求 Web 会话 Cookie 只通过 HTTPS 传输。使用 HTTPS 反向代理时启用。 |
 | `LIGHTBWS_MASTER_KEY` | 自动生成 | 用于加密存储备份凭据和自动备份归档的 Base64url 或十六进制 32 字节密钥。 |
 | `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS` | `false` | 允许在单次导出或备份目标中显式选择明文模式，加密模式仍为默认值。 |
+| `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS` | `false` | 允许备份端点位于私有网络（例如 `10.0.0.0/8`、`192.168.0.0/16` 或 `fd00::/8`），如本地 S3 兼容服务或 WebDAV 共享。仍然要求 HTTPS，并始终拒绝回环、链路本地和未指定地址。 |
 | `LIGHTBWS_IP_HEADER` | 无 | 反向代理传递客户端地址的请求头，例如 `X-Real-IP`。用于登录失败日志和登录限流。仅在所有请求都经过该代理时设置。参见 [fail2ban](docs/fail2ban.md)。 |
 | `LIGHTBWS_LOG_FILE` | 无 | 额外将纯文本日志追加写入此文件，例如供 fail2ban 读取。 |
 | `LIGHTBWS_SECRET_HISTORY_LIMIT` | `20` | 每个密钥保留的历史版本数量，取值 `0` 至 `1000`。设为 `0` 时停止记录新版本，但不会删除已有历史。详见[密钥版本历史](#密钥版本历史)。 |

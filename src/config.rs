@@ -22,6 +22,7 @@ pub struct Config {
     pub bootstrap_admin: Option<BootstrapAdmin>,
     pub cookie_secure: bool,
     pub allow_plaintext_backups: bool,
+    pub allow_private_backup_targets: bool,
     pub master_key: Option<SecretString>,
     pub organization_key_file: Option<PathBuf>,
     /// Request header that carries the client address set by a trusted reverse proxy.
@@ -58,6 +59,8 @@ impl Config {
             );
         }
         let allow_plaintext_backups = parse_bool("LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS", false)?;
+        let allow_private_backup_targets =
+            parse_bool("LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS", false)?;
         let master_key = env_value("LIGHTBWS_MASTER_KEY").map(SecretString::from);
         let organization_key_file = env_value("LIGHTBWS_ORGANIZATION_KEY_FILE").map(PathBuf::from);
         let ip_header = env_value("LIGHTBWS_IP_HEADER")
@@ -74,6 +77,7 @@ impl Config {
             bootstrap_admin,
             cookie_secure,
             allow_plaintext_backups,
+            allow_private_backup_targets,
             master_key,
             organization_key_file,
             ip_header,
@@ -191,6 +195,10 @@ impl std::fmt::Debug for Config {
             .field("cookie_secure", &self.cookie_secure)
             .field("allow_plaintext_backups", &self.allow_plaintext_backups)
             .field(
+                "allow_private_backup_targets",
+                &self.allow_private_backup_targets,
+            )
+            .field(
                 "master_key",
                 &self.master_key.as_ref().map(|_| "[REDACTED]"),
             )
@@ -246,6 +254,7 @@ mod tests {
             bootstrap_admin: None,
             cookie_secure: false,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
             master_key: None,
             organization_key_file: key,
             ip_header: None,

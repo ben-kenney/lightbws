@@ -39,6 +39,7 @@ pub struct AppState {
     pub backup_permits: Arc<Semaphore>,
     pub master_key: MasterKey,
     pub allow_plaintext_backups: bool,
+    pub allow_private_backup_targets: bool,
     pub(crate) ip_header: Option<HeaderName>,
 }
 
@@ -51,6 +52,7 @@ impl AppState {
             backup_permits: Arc::new(Semaphore::new(1)),
             master_key: MasterKey::random().expect("operating system random source"),
             allow_plaintext_backups: config.allow_plaintext_backups,
+            allow_private_backup_targets: config.allow_private_backup_targets,
             ip_header: config.ip_header.clone(),
         }
     }

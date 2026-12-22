@@ -38,6 +38,7 @@ fn config(data: &tempfile::TempDir) -> Config {
         bootstrap_admin: None,
         cookie_secure: false,
         allow_plaintext_backups: false,
+        allow_private_backup_targets: false,
         master_key: None,
         organization_key_file: None,
         ip_header: None,

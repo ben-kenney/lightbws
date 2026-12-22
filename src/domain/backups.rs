@@ -426,7 +426,14 @@ pub async fn run_backup(
             BackupEncryption::MasterKey => encrypt_backup(&state.master_key, &dump)?,
             BackupEncryption::Plaintext => encode_plain_backup(&dump)?,
         };
-        upload(&target.config, &target.credentials, &object_key, &payload).await?;
+        upload(
+            &target.config,
+            &target.credentials,
+            &object_key,
+            &payload,
+            state.allow_private_backup_targets,
+        )
+        .await?;
         Ok::<usize, AppError>(payload.len())
     }
     .await;
@@ -498,7 +505,7 @@ pub async fn test_target(state: &AppState, target_id: Uuid) -> Result<(), AppErr
         .execution_target(target_id)
         .await?;
     let endpoint = Url::parse(target.config.endpoint()).map_err(AppError::internal)?;
-    let _ = secure_client(&endpoint).await?;
+    let _ = secure_client(&endpoint, state.allow_private_backup_targets).await?;
     Ok(())
 }
 
@@ -529,13 +536,14 @@ async fn upload(
     credentials: &BackupCredentials,
     object_key: &str,
     body: &[u8],
+    allow_private: bool,
 ) -> Result<(), AppError> {
     match (config, credentials) {
         (BackupPublicConfig::S3(config), BackupCredentials::S3(credentials)) => {
-            upload_s3(config, credentials, object_key, body).await
+            upload_s3(config, credentials, object_key, body, allow_private).await
         }
         (BackupPublicConfig::Webdav(config), BackupCredentials::Webdav(credentials)) => {
-            upload_webdav(config, credentials, object_key, body).await
+            upload_webdav(config, credentials, object_key, body, allow_private).await
         }
         _ => Err(AppError::Validation(
             "backup credentials do not match target kind".into(),
@@ -548,6 +556,7 @@ async fn upload_s3(
     credentials: &S3Credentials,
     object_key: &str,
     body: &[u8],
+    allow_private: bool,
 ) -> Result<(), AppError> {
     let mut url = Url::parse(&config.endpoint).map_err(AppError::internal)?;
     let endpoint_host = url
@@ -564,7 +573,7 @@ async fn upload_s3(
     }
     path_segments.extend(full_key.split('/').filter(|segment| !segment.is_empty()));
     replace_url_path(&mut url, &path_segments)?;
-    let client = secure_client(&url).await?;
+    let client = secure_client(&url, allow_private).await?;
     let timestamp = time::OffsetDateTime::now_utc();
     let date = format!(
         "{:04}{:02}{:02}",
@@ -628,9 +637,10 @@ async fn upload_webdav(
     credentials: &WebDavCredentials,
     object_key: &str,
     body: &[u8],
+    allow_private: bool,
 ) -> Result<(), AppError> {
     let base = Url::parse(&config.endpoint).map_err(AppError::internal)?;
-    let client = secure_client(&base).await?;
+    let client = secure_client(&base, allow_private).await?;
     let authorization = format!(
         "Basic {}",
         STANDARD.encode(format!("{}:{}", credentials.username, credentials.password))
@@ -683,7 +693,7 @@ async fn upload_webdav(
     require_remote_success(response.status())
 }
 
-async fn secure_client(url: &Url) -> Result<Client, AppError> {
+async fn secure_client(url: &Url, allow_private: bool) -> Result<Client, AppError> {
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -703,10 +713,17 @@ async fn secure_client(url: &Url) -> Result<Client, AppError> {
         .await
         .map_err(|_| AppError::Validation("backup endpoint cannot be resolved".into()))?
         .collect::<Vec<_>>();
-    if addresses.is_empty() || addresses.iter().any(|address| !is_public_ip(address.ip())) {
-        return Err(AppError::Validation(
-            "backup endpoint must resolve only to public addresses".into(),
-        ));
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !is_allowed_backup_ip(address.ip(), allow_private))
+    {
+        return Err(AppError::Validation(if allow_private {
+            "backup endpoint must not resolve to loopback, link-local or unspecified addresses"
+                .into()
+        } else {
+            "backup endpoint must resolve only to public addresses".into()
+        }));
     }
     let pinned = SocketAddr::new(addresses[0].ip(), port);
     Client::builder()
@@ -718,11 +735,68 @@ async fn secure_client(url: &Url) -> Result<Client, AppError> {
         .map_err(AppError::internal)
 }
 
+/// Decides whether a backup endpoint may connect to `ip`.
+///
+/// By default only public addresses are allowed, so the server cannot be pointed at internal
+/// services. With `allow_private` (`LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS`), private networks are
+/// allowed too, but loopback, link-local, unspecified and multicast addresses never are.
+fn is_allowed_backup_ip(ip: IpAddr, allow_private: bool) -> bool {
+    if allow_private {
+        !is_never_allowed_ip(ip)
+    } else {
+        is_public_ip(ip)
+    }
+}
+
 fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
+    match canonical_ip(ip) {
         IpAddr::V4(ip) => is_public_ipv4(ip),
         IpAddr::V6(ip) => is_public_ipv6(ip),
     }
+}
+
+fn is_never_allowed_ip(ip: IpAddr) -> bool {
+    match canonical_ip(ip) {
+        IpAddr::V4(ip) => {
+            ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || ip.octets()[0] == 0
+        }
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || is_ipv4_compatible(ip)
+        }
+    }
+}
+
+/// Reduces IPv6 forms that carry an IPv4 address to that IPv4 address, so it is judged by the
+/// IPv4 rules: IPv4-mapped (`::ffff:a.b.c.d`), NAT64 well-known prefix (`64:ff9b::/96`) and 6to4
+/// (`2002::/16`).
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip.to_canonical() else {
+        return ip.to_canonical();
+    };
+    let segments = v6.segments();
+    let embedded =
+        |high: u16, low: u16| IpAddr::V4(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)));
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        embedded(segments[6], segments[7])
+    } else if segments[0] == 0x2002 {
+        embedded(segments[1], segments[2])
+    } else {
+        IpAddr::V6(v6)
+    }
+}
+
+/// Deprecated IPv4-compatible addresses (`::a.b.c.d`) and the rest of `::/96`.
+fn is_ipv4_compatible(ip: Ipv6Addr) -> bool {
+    ip.segments()[..6] == [0; 6]
 }
 
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
@@ -750,7 +824,11 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00
         || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // Teredo (2001::/32) and NAT64 local-use (64:ff9b:1::/48) hide an IPv4 destination.
+        || (segments[0] == 0x2001 && segments[1] == 0)
+        || (segments[0] == 0x64 && segments[1] == 0xff9b)
+        || is_ipv4_compatible(ip))
 }
 
 fn normalize_public_config(config: BackupPublicConfig) -> Result<BackupPublicConfig, AppError> {
@@ -1096,7 +1174,9 @@ pub(crate) fn validate_restored_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_url_path, is_public_ip, normalize_prefix, replace_url_path};
+    use super::{
+        append_url_path, is_allowed_backup_ip, is_public_ip, normalize_prefix, replace_url_path,
+    };
     use reqwest::Url;
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -1105,6 +1185,51 @@ mod tests {
         assert!(!is_public_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
         assert!(!is_public_ip(IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3))));
         assert!(is_public_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
+        let v6 = |text: &str| text.parse::<IpAddr>().unwrap();
+        assert!(!is_public_ip(v6("::ffff:127.0.0.1")));
+        assert!(!is_public_ip(v6("::ffff:10.1.2.3")));
+        assert!(is_public_ip(v6("::ffff:1.1.1.1")));
+        assert!(!is_public_ip(v6("64:ff9b::7f00:1")));
+        assert!(!is_public_ip(v6("64:ff9b::a01:203")));
+        assert!(is_public_ip(v6("64:ff9b::101:101")));
+        assert!(!is_public_ip(v6("64:ff9b:1::a01:203")));
+        assert!(!is_public_ip(v6("2002:7f00:1::")));
+        assert!(!is_public_ip(v6("2002:c0a8:101::1")));
+        assert!(!is_public_ip(v6("2001:0:4136:e378:8000:63bf:3fff:fdd2")));
+        assert!(!is_public_ip(v6("::7f00:1")));
+        assert!(!is_public_ip(v6("::1")));
+        assert!(!is_public_ip(v6("fd00::1")));
+        assert!(is_public_ip(v6("2606:4700:4700::1111")));
+    }
+
+    #[test]
+    fn private_backup_targets_are_opt_in_but_never_loopback() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for private in [
+            "10.1.2.3",
+            "192.168.1.10",
+            "172.16.0.5",
+            "fd00::5",
+            "::ffff:10.0.0.5",
+        ] {
+            assert!(!is_allowed_backup_ip(ip(private), false), "{private}");
+            assert!(is_allowed_backup_ip(ip(private), true), "{private}");
+        }
+        for never in [
+            "127.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "169.254.169.254",
+            "fe80::1",
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+        ] {
+            assert!(!is_allowed_backup_ip(ip(never), false), "{never}");
+            assert!(!is_allowed_backup_ip(ip(never), true), "{never}");
+        }
+        assert!(is_allowed_backup_ip(ip("1.1.1.1"), true));
         assert_eq!(normalize_prefix("").unwrap(), "");
         assert_eq!(normalize_prefix(" / ").unwrap(), "");
         assert!(normalize_prefix("safe/daily").is_ok());
