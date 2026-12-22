@@ -85,6 +85,7 @@ const draft = {
 }
 const secret: Secret = {
   ...draft,
+  hasValue: true,
   id: "secret-1",
   projectId: null,
   sdkEncrypted: false,

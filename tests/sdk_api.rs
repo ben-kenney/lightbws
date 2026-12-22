@@ -68,6 +68,7 @@ impl Fixture {
             reset_2fa_for: None,
             public_url: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             _data: data,
@@ -354,6 +355,185 @@ async fn sdk_access_policies_scope_regular_machines_and_support_direct_secret_ac
             .expect("secret projects")
             .is_empty()
     );
+}
+
+/// A machine with write access to a project, but no manager rights.
+async fn regular_writer(fixture: &Fixture, manager: &str, project: Uuid) -> (Uuid, String) {
+    let admin = UserRepository::new(fixture.db.clone())
+        .list()
+        .await
+        .expect("users")
+        .into_iter()
+        .find(|user| user.role == Role::Admin)
+        .expect("admin");
+    let issued = MachineRepository::new(fixture.db.clone())
+        .issue(&format!("writer-{}", Uuid::new_v4()), admin.id)
+        .await
+        .expect("machine");
+    let (client_id, client_secret) = token_credentials(&issued.access_token);
+    let grants = fixture
+        .request(json_request(
+            Method::PUT,
+            &format!(
+                "/api/service-accounts/{}/granted-policies",
+                issued.account.id
+            ),
+            Some(json!({
+                "projectGrantedPolicyRequests": [{
+                    "grantedId": project,
+                    "read": true,
+                    "write": true
+                }]
+            })),
+            Some(manager),
+        ))
+        .await;
+    assert_eq!(grants.status(), StatusCode::OK);
+    (
+        issued.account.id,
+        fixture.bearer_for(&client_id, &client_secret).await,
+    )
+}
+
+#[tokio::test]
+async fn regular_machines_cannot_change_secret_access_through_secret_writes() {
+    let fixture = Fixture::new().await;
+    let manager = fixture.bearer().await;
+    let project = create_sdk_project(&fixture, &manager, "2.project").await;
+    let secret = create_sdk_secret(&fixture, &manager, project, "2.key").await;
+    let (_, writer) = regular_writer(&fixture, &manager, project).await;
+    let (other_id, _) = regular_writer(&fixture, &manager, project).await;
+
+    let grant_other = json!({
+        "userAccessPolicyRequests": [],
+        "groupAccessPolicyRequests": [],
+        "serviceAccountAccessPolicyRequests": [{
+            "granteeId": other_id,
+            "read": true,
+            "write": true
+        }]
+    });
+
+    // (i) Granting another machine access through an update is refused.
+    let update = fixture
+        .request(json_request(
+            Method::PUT,
+            &format!("/api/secrets/{secret}"),
+            Some(json!({
+                "key": "2.key",
+                "value": "2.value",
+                "note": "",
+                "projectIds": [project],
+                "accessPoliciesRequests": grant_other
+            })),
+            Some(&writer),
+        ))
+        .await;
+    assert_eq!(update.status(), StatusCode::FORBIDDEN);
+
+    // ...and through a create.
+    let create = fixture
+        .request(json_request(
+            Method::POST,
+            &format!("/api/organizations/{ORGANIZATION_ID}/secrets"),
+            Some(json!({
+                "key": "2.new",
+                "value": "2.new",
+                "note": "",
+                "projectIds": [project],
+                "accessPoliciesRequests": grant_other
+            })),
+            Some(&writer),
+        ))
+        .await;
+    assert_eq!(create.status(), StatusCode::FORBIDDEN);
+
+    let policies = fixture
+        .request(json_request(
+            Method::GET,
+            &format!("/api/secrets/{secret}/access-policies"),
+            None,
+            Some(&manager),
+        ))
+        .await;
+    let policies = response_json(policies).await;
+    assert!(
+        policies["serviceAccountAccessPolicies"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // What the official SDK sends (a null policy) and an empty policy both still work.
+    for policy in [Value::Null, json!({})] {
+        let update = fixture
+            .request(json_request(
+                Method::PUT,
+                &format!("/api/secrets/{secret}"),
+                Some(json!({
+                    "key": "2.key",
+                    "value": "2.value",
+                    "note": "",
+                    "projectIds": [project],
+                    "accessPoliciesRequests": policy
+                })),
+                Some(&writer),
+            ))
+            .await;
+        assert_eq!(update.status(), StatusCode::OK);
+    }
+
+    // (ii) Taking the secret out of its project is refused.
+    let unassign = fixture
+        .request(json_request(
+            Method::PUT,
+            &format!("/api/secrets/{secret}"),
+            Some(json!({
+                "key": "2.key",
+                "value": "2.value",
+                "note": ""
+            })),
+            Some(&writer),
+        ))
+        .await;
+    assert_eq!(unassign.status(), StatusCode::FORBIDDEN);
+    let still_assigned = fixture
+        .request(json_request(
+            Method::GET,
+            &format!("/api/secrets/{secret}"),
+            None,
+            Some(&manager),
+        ))
+        .await;
+    assert_eq!(
+        response_json(still_assigned).await["projects"][0]["id"],
+        project.to_string()
+    );
+
+    // (iii) A trashed secret cannot be updated.
+    let trash = fixture
+        .request(json_request(
+            Method::POST,
+            "/api/secrets/delete",
+            Some(json!([secret])),
+            Some(&writer),
+        ))
+        .await;
+    assert_eq!(trash.status(), StatusCode::OK);
+    let trashed_update = fixture
+        .request(json_request(
+            Method::PUT,
+            &format!("/api/secrets/{secret}"),
+            Some(json!({
+                "key": "2.key",
+                "value": "2.changed",
+                "note": "",
+                "projectIds": [project]
+            })),
+            Some(&writer),
+        ))
+        .await;
+    assert_eq!(trashed_update.status(), StatusCode::NOT_FOUND);
 }
 
 async fn create_sdk_project(fixture: &Fixture, bearer: &str, name: &str) -> Uuid {

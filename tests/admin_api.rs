@@ -44,6 +44,7 @@ impl Fixture {
             reset_2fa_for: None,
             public_url: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             _data: data,

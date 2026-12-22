@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   groups: vi.fn(),
   overview: vi.fn(),
   projects: vi.fn(),
+  secret: vi.fn(),
   secrets: vi.fn(),
   session: vi.fn(),
   users: vi.fn(),
@@ -37,6 +38,7 @@ const secret: Secret = {
   projectId: null,
   key: "deepseek-api-key",
   value: "secret-value",
+  hasValue: true,
   note: "",
   sdkEncrypted: false,
   deletedAt: null,
@@ -66,7 +68,9 @@ describe("first-use experience", () => {
     mocks.session.mockResolvedValue(session)
     mocks.overview.mockResolvedValue({ projects: 0, secrets: 0, trash: 0 })
     mocks.projects.mockResolvedValue([])
-    mocks.secrets.mockResolvedValue([secret])
+    // The list carries no values; a single read returns the value.
+    mocks.secrets.mockResolvedValue([{ ...secret, value: null }])
+    mocks.secret.mockResolvedValue(secret)
     mocks.groups.mockResolvedValue([])
     mocks.users.mockResolvedValue([admin])
     Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
@@ -116,7 +120,33 @@ describe("first-use experience", () => {
     await userEvent.click(screen.getByRole("button", { name: "Copy key" }))
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith("deepseek-api-key")
     await userEvent.click(screen.getByRole("button", { name: "Copy value" }))
+    expect(mocks.secret).toHaveBeenCalledWith("secret-1")
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith("secret-value")
+  })
+
+  it("fetches a value only when it is revealed, and drops it when hidden", async () => {
+    history.replaceState(null, "", "/#secrets")
+    render(<Providers><App /></Providers>)
+
+    await screen.findByText("deepseek-api-key")
+    expect(screen.queryByText("secret-value")).not.toBeInTheDocument()
+    expect(mocks.secret).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: "Reveal value" }))
+    expect(await screen.findByText("secret-value")).toBeInTheDocument()
+    expect(mocks.secret).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole("button", { name: "Hide value" }))
+    expect(screen.queryByText("secret-value")).not.toBeInTheDocument()
+  })
+
+  it("loads the value before opening the edit dialog", async () => {
+    history.replaceState(null, "", "/#secrets")
+    render(<Providers><App /></Providers>)
+
+    await screen.findByText("deepseek-api-key")
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByRole("textbox", { name: "Value" })).toHaveValue("secret-value")
+    expect(mocks.secret).toHaveBeenCalledWith("secret-1")
   })
 
   it("defaults a new secret to no project even when projects exist", async () => {

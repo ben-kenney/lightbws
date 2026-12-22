@@ -25,6 +25,7 @@ use crate::{
         secrets::SecretRepository,
     },
     error::AppError,
+    rate_limit,
     sdk_models::{
         CreateProjectRequest, CreateSecretRequest, DataResponse, DeleteResult, GetByIdsRequest,
         IdentifierProject, SdkProject, SdkSecret, SecretAccessPoliciesRequests, SecretIdentifier,
@@ -125,19 +126,29 @@ async fn token(
     request_headers: HeaderMap,
     Form(payload): Form<TokenRequest>,
 ) -> Result<Json<TokenResponse>, AppError> {
-    let result = exchange_token(&state, &payload).await;
-    if matches!(result, Err(AppError::Unauthorized)) {
-        let client = client_ip::resolve(
-            &request_headers,
-            peer.map(|peer| peer.0.0),
-            state.ip_header.as_ref(),
-        );
+    let client = client_ip::resolve(
+        &request_headers,
+        peer.map(|peer| peer.0.0),
+        state.ip_header.as_ref(),
+    );
+    let refuse = |reason| {
         client_ip::log_login_failure(
             LoginKind::Machine,
             client,
-            FailureReason::InvalidCredentials,
+            reason,
             payload.client_id.as_deref().unwrap_or_default(),
         );
+    };
+    let limiter = &state.login_limits.machine_address;
+    let address_key = rate_limit::address_key(client);
+    if !limiter.check(&address_key) {
+        refuse(FailureReason::RateLimited);
+        return Err(AppError::RateLimited);
+    }
+    let result = exchange_token(&state, &payload).await;
+    if matches!(result, Err(AppError::Unauthorized)) {
+        limiter.record_failure(&address_key);
+        refuse(FailureReason::InvalidCredentials);
     }
     result
 }
@@ -453,15 +464,24 @@ async fn create_secret(
     } else if !access.machine_has_any_write(&auth.machine).await? {
         return Err(AppError::Forbidden);
     }
-    let policies = input.access_policies_requests;
+    let policies = policy_change(&auth, input.access_policies_requests)?;
     let model = SecretRepository::new(state.db.clone())
         .create_cipher(input.key, input.value, input.note, project_id)
         .await?;
     let id = Uuid::parse_str(&model.id).map_err(AppError::internal)?;
     if let Some(policies) = policies {
         AccessRepository::new(state.db.clone())
-            .replace_secret(id, &sdk_policy(policies))
+            .replace_secret(id, &policies)
             .await?;
+        record_machine_event(
+            &state,
+            &auth.machine,
+            "policy.replace",
+            "secret",
+            id,
+            "changed",
+        )
+        .await?;
     }
     record_machine_event(
         &state,
@@ -486,27 +506,43 @@ async fn update_secret(
     let repository =
         SecretRepository::new(state.db.clone()).acting_as(AuditActor::Machine(auth.machine.id));
     let existing = repository.get(id).await?;
+    if existing.deleted_at.is_some() {
+        return Err(AppError::NotFound);
+    }
     AccessRepository::new(state.db.clone())
         .machine_secret(&auth.machine, &existing)
         .await?
         .require_write()?;
     let project_id = single_project(input.project_ids)?;
-    if existing.project_id != project_id.map(|id| id.to_string())
-        && let Some(project_id) = project_id
-    {
-        AccessRepository::new(state.db.clone())
-            .machine_project(&auth.machine, project_id)
-            .await?
-            .require_write()?;
+    if existing.project_id != project_id.map(|id| id.to_string()) {
+        match project_id {
+            Some(project_id) => AccessRepository::new(state.db.clone())
+                .machine_project(&auth.machine, project_id)
+                .await?
+                .require_write()?,
+            // Taking a secret out of its project changes who can reach it, which only
+            // managers may do (the web API reserves it for administrators).
+            None if !auth.machine.compatibility_account => return Err(AppError::Forbidden),
+            None => {}
+        }
     }
-    let policies = input.access_policies_requests;
+    let policies = policy_change(&auth, input.access_policies_requests)?;
     let model = repository
         .update_cipher(id, input.key, input.value, input.note, project_id)
         .await?;
     if let Some(policies) = policies {
         AccessRepository::new(state.db.clone())
-            .replace_secret(id, &sdk_policy(policies))
+            .replace_secret(id, &policies)
             .await?;
+        record_machine_event(
+            &state,
+            &auth.machine,
+            "policy.replace",
+            "secret",
+            id,
+            "changed",
+        )
+        .await?;
     }
     record_machine_event(
         &state,
@@ -527,11 +563,15 @@ async fn get_secrets_by_ids(
 ) -> Result<Json<DataResponse<Vec<SdkSecret>>>, AppError> {
     let access = AccessRepository::new(state.db.clone());
     let mut data = Vec::new();
-    for model in SecretRepository::new(state.db).get_many(&input.ids).await? {
+    for model in SecretRepository::new(state.db.clone())
+        .get_many(&input.ids)
+        .await?
+    {
         if model.key_cipher.is_some() && access.machine_secret(&auth.machine, &model).await?.read {
             data.push(SdkSecret::try_from(model)?);
         }
     }
+    record_bulk_read(&state, &auth, data.len()).await?;
     Ok(Json(DataResponse { data }))
 }
 
@@ -595,7 +635,7 @@ async fn sync_secrets(
         .await?;
     transaction.commit().await?;
     let has_changes = last.is_none_or(|last| i128::from(revision) > last);
-    let access = AccessRepository::new(state.db);
+    let access = AccessRepository::new(state.db.clone());
     let secrets = if has_changes {
         let mut data = Vec::new();
         for model in models {
@@ -606,6 +646,7 @@ async fn sync_secrets(
                 data.push(SdkSecret::try_from(model)?);
             }
         }
+        record_bulk_read(&state, &auth, data.len()).await?;
         Some(DataResponse { data })
     } else {
         None
@@ -631,6 +672,23 @@ pub async fn help() -> Json<Value> {
             "secretsManager": "https://bitwarden.com/help/secrets-manager-overview/"
         }
     }))
+}
+
+/// One audit event per bulk read, instead of one per secret, recorded before any value is
+/// returned. Empty reads are not recorded.
+async fn record_bulk_read(state: &AppState, auth: &SdkAuth, count: usize) -> Result<(), AppError> {
+    if count == 0 {
+        return Ok(());
+    }
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::Machine(auth.machine.id),
+            "secret.read.bulk",
+            "organization",
+            crate::api::organization_id(),
+            "allowed",
+        )
+        .await
 }
 
 async fn record_machine_event(
@@ -673,6 +731,29 @@ fn single_project(ids: Option<Vec<Uuid>>) -> Result<Option<Uuid>, AppError> {
         ));
     }
     Ok(ids.into_iter().next())
+}
+
+/// Decides what to do with the `accessPoliciesRequests` field of a secret create or update.
+///
+/// The official SDK and `bws` never send it (they always leave it `null`), so a missing
+/// or empty value is treated as "leave access unchanged". Only manager accounts may use
+/// it to change who has access; for everyone else a non-empty policy is refused, because
+/// write access to a secret must not let a machine grant or revoke other principals.
+fn policy_change(
+    auth: &SdkAuth,
+    input: Option<SecretAccessPoliciesRequests>,
+) -> Result<Option<AccessPolicyInput>, AppError> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let policy = sdk_policy(input);
+    if policy.users.is_empty() && policy.groups.is_empty() && policy.machines.is_empty() {
+        return Ok(None);
+    }
+    if !auth.machine.compatibility_account {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Some(policy))
 }
 
 fn sdk_policy(input: SecretAccessPoliciesRequests) -> AccessPolicyInput {

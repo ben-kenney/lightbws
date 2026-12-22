@@ -73,6 +73,7 @@ impl Fixture {
             reset_2fa_for: None,
             public_url: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         let master_key = MasterKey::random().expect("master key");
         Self {
@@ -939,6 +940,7 @@ impl Fixture {
             reset_2fa_for: None,
             public_url: None,
             allow_plaintext_backups: false,
+            allow_private_backup_targets: false,
         };
         Self {
             app: create_app(AppState::new(db.clone(), &config).with_master_key(master_key.clone())),

@@ -271,7 +271,8 @@ body:has([data-theme="light"]) .spotlight-step-info { color: #686875 !important;
 .list-toolbar > span { flex: 0 0 auto; color: var(--ink-muted); font-family: var(--font-code); font-size: 0.64rem; font-variant-numeric: tabular-nums; }
 .data-panel { min-height: 24rem; border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); overflow: hidden; }
 .table-scroll-hint { display: none; }
-.table-scroll { max-width: 100%; overflow-x: auto; }
+.table-scroll { container: table-scroll / inline-size; max-width: 100%; overflow-x: auto; }
+.table-scroll td > .row-actions { flex-wrap: nowrap; }
 .table-scroll:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
 table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
 th { color: var(--ink-muted); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.07em; text-align: start; text-transform: uppercase; white-space: nowrap; }
@@ -283,6 +284,7 @@ tbody tr { transition: background-color 140ms ease; }
 .title-cell { display: flex; align-items: center; gap: 0.7rem; min-width: 11rem; }
 .title-cell strong,
 .title-cell small { display: block; }
+.title-cell strong { min-width: 0; overflow-wrap: anywhere; }
 .title-cell small { max-width: 28rem; overflow: hidden; color: var(--ink-muted); font-family: var(--font-code); font-size: 0.66rem; text-overflow: ellipsis; white-space: nowrap; }
 .copyable-cell { min-width: 0; }
 .copyable-value { display: flex; align-items: center; gap: 0.35rem; min-width: 10rem; }
@@ -299,6 +301,34 @@ tbody tr { transition: background-color 140ms ease; }
 .empty-state > span { display: grid; place-items: center; width: 3.5rem; height: 3.5rem; margin-block-end: 1rem; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-muted); color: var(--signal); }
 .empty-state h2 { margin-block-end: 0.25rem; font-size: 1.05rem; }
 .empty-state p { max-width: 34ch; margin-block-end: 1.25rem; font-size: 0.78rem; }
+
+/* Narrow tables (phones, dialogs) show one card per row; TableScroll copies column names into data-label. */
+@container table-scroll (max-width: 47.999rem) {
+  .table-scroll table,
+  .table-scroll tbody,
+  .table-scroll tr,
+  .table-scroll td { display: block; width: 100%; }
+  .table-scroll table { min-width: 0 !important; }
+  .table-scroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .table-scroll tbody tr { display: grid; gap: 0.55rem; padding: 0.9rem 1rem; border-block-end: 1px solid var(--line); }
+  .table-scroll tbody tr:last-child { border-block-end: 0; }
+  .table-scroll td { position: relative; min-height: 0; border: 0; padding-block: 0; padding-inline: calc(min(36%, 9rem) + 0.75rem) 0; overflow-wrap: anywhere; }
+  .table-scroll td::before { content: attr(data-label); position: absolute; inset-block-start: 50%; inset-inline-start: 0; width: min(36%, 9rem); overflow: hidden; color: var(--ink-muted); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.07em; line-height: 1.5; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; transform: translateY(-50%); }
+  .table-scroll td:first-child,
+  .table-scroll td[data-label=""],
+  .table-scroll td:has(> .row-actions) { padding-inline-start: 0; }
+  .table-scroll td:first-child::before,
+  .table-scroll td[data-label=""]::before,
+  .table-scroll td:has(> .row-actions)::before { display: none; }
+  .table-scroll td:has(> .row-actions) { margin-block-start: 0.15rem; border-block-start: 1px solid var(--line); padding-block-start: 0.45rem; }
+  .table-scroll td > .row-actions { flex-wrap: wrap; justify-content: flex-start; }
+  .table-scroll .action-column { width: 100%; text-align: start; }
+  .table-scroll .title-cell,
+  .table-scroll .copyable-value { min-width: 0; }
+  .table-scroll .title-cell small,
+  .table-scroll .secret-value { max-width: 100%; }
+  .table-scroll td code { white-space: normal; }
+}
 
 .status-pill { display: inline-flex; align-items: center; gap: 0.38rem; min-height: 1.7rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-muted); color: var(--ink); padding-inline: 0.55rem; font-size: 0.65rem; font-weight: 700; white-space: nowrap; }
 .status-pill i { width: 0.42rem; height: 0.42rem; border-radius: 50%; background: var(--success); }
@@ -562,12 +592,18 @@ tbody tr { transition: background-color 140ms ease; }
   .quick-path li { grid-template-columns: 1fr; gap: 0.25rem; }
   .help-steps li { grid-template-columns: 1fr; gap: 0.3rem; }
   .help-toc button { min-height: 44px; }
-  .service-endpoint { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
-  .service-endpoint > button { grid-column: 1 / -1; justify-self: start; }
+  .service-endpoint { align-items: start; }
+  .service-endpoint code { white-space: normal; overflow-wrap: anywhere; }
+  .list-toolbar input { font-size: 1rem; }
   .backup-card dl > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .backup-card dd { white-space: normal; overflow-wrap: anywhere; }
   .trash-row { align-items: flex-start; flex-direction: column; }
   .trash-row > .row-actions { width: 100%; justify-content: flex-start; }
+  .data-panel:has(tbody tr) { min-height: 0; }
+  .modal-backdrop { place-items: end stretch; padding: max(0.75rem, env(safe-area-inset-top)) 0 0; }
+  .modal,
+  .modal[data-wide="true"] { width: 100%; max-height: calc(100dvh - max(0.75rem, env(safe-area-inset-top))); border-inline: 0; border-block-end: 0; border-radius: var(--radius-panel) var(--radius-panel) 0 0; padding: 20px max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  .modal .dialog-actions:last-child { position: sticky; z-index: 1; inset-block-end: calc(-1 * max(20px, env(safe-area-inset-bottom))); margin-inline: calc(-1 * max(16px, env(safe-area-inset-left))) calc(-1 * max(16px, env(safe-area-inset-right))); margin-block-end: calc(-1 * max(20px, env(safe-area-inset-bottom))); border-block-start: 1px solid var(--line); background: var(--surface); padding: 12px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .table-scroll-hint { display: flex; align-items: center; gap: 0.5rem; margin: 0; border-block-end: 1px solid var(--line); background: var(--surface-muted); color: var(--ink-muted); padding: 0.7rem 1rem; font-size: 0.75rem; line-height: 1.45; }
   .table-scroll-hint svg { width: 1rem; flex: 0 0 auto; }
 }

@@ -31,7 +31,7 @@ async fn named_machine_tokens_authenticate_and_revoke_independently() {
     .await
     .expect("database");
     let admin = UserRepository::new(db.clone())
-        .create("admin", "Administrator", Role::Admin, "123456")
+        .create("admin", "Administrator", Role::Admin, "test-password-123")
         .await
         .expect("six-character administrator password");
     let repository = MachineRepository::new(db);
@@ -147,7 +147,7 @@ async fn machine_token_expiry_must_be_in_the_future() {
     .await
     .expect("database");
     let admin = UserRepository::new(db.clone())
-        .create("admin", "Administrator", Role::Admin, "123456")
+        .create("admin", "Administrator", Role::Admin, "test-password-123")
         .await
         .expect("admin");
     let repository = MachineRepository::new(db);

@@ -75,19 +75,44 @@ impl AuditRepository {
         resource_id: Option<Uuid>,
         outcome: &str,
     ) -> Result<(), AppError> {
-        let (actor_kind, actor_id) = match actor {
-            AuditActor::User(id) => ("user", Some(id.to_string())),
-            AuditActor::Machine(id) => ("machine", Some(id.to_string())),
-            AuditActor::System => ("system", None),
-        };
-        let action = validate_label(action, "audit action", 100)?;
-        let resource_kind = validate_label(resource_kind, "resource kind", 64)?;
-        let outcome = match outcome {
-            "allowed" | "denied" | "changed" => outcome,
-            _ => return Err(AppError::Validation("audit outcome is invalid".into())),
-        };
-        self.db
-            .connection()
+        record_in(
+            self.db.connection(),
+            actor,
+            action,
+            resource_kind,
+            resource_id,
+            outcome,
+        )
+        .await
+    }
+
+    /// Clears the whole log and records, in the same transaction, who cleared it, so the log is
+    /// never left without a trace of the clear.
+    pub async fn clear_by(&self, actor: AuditActor) -> Result<u64, AppError> {
+        self.delete_events(None, Some(actor)).await
+    }
+}
+
+async fn record_in(
+    connection: &impl ConnectionTrait,
+    actor: AuditActor,
+    action: &str,
+    resource_kind: &str,
+    resource_id: Option<Uuid>,
+    outcome: &str,
+) -> Result<(), AppError> {
+    let (actor_kind, actor_id) = match actor {
+        AuditActor::User(id) => ("user", Some(id.to_string())),
+        AuditActor::Machine(id) => ("machine", Some(id.to_string())),
+        AuditActor::System => ("system", None),
+    };
+    let action = validate_label(action, "audit action", 100)?;
+    let resource_kind = validate_label(resource_kind, "resource kind", 64)?;
+    let outcome = match outcome {
+        "allowed" | "denied" | "changed" => outcome,
+        _ => return Err(AppError::Validation("audit outcome is invalid".into())),
+    };
+    connection
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
                 r#"
@@ -110,9 +135,10 @@ impl AuditRepository {
                 ],
             ))
             .await?;
-        Ok(())
-    }
+    Ok(())
+}
 
+impl AuditRepository {
     pub async fn list(&self) -> Result<Vec<AuditEvent>, AppError> {
         audit_event::Entity::find()
             .order_by_desc(audit_event::Column::CreatedAt)
@@ -213,7 +239,7 @@ impl AuditRepository {
     }
 
     pub async fn clear(&self) -> Result<u64, AppError> {
-        self.delete_events(None).await
+        self.delete_events(None, None).await
     }
 
     pub async fn cleanup_if_due(&self) -> Result<u64, AppError> {
@@ -230,10 +256,14 @@ impl AuditRepository {
             return Ok(0);
         }
         let cutoff = timestamp - i64::from(settings.retention_days) * 24 * 60 * 60;
-        self.delete_events(Some(cutoff)).await
+        self.delete_events(Some(cutoff), None).await
     }
 
-    async fn delete_events(&self, before: Option<i64>) -> Result<u64, AppError> {
+    async fn delete_events(
+        &self,
+        before: Option<i64>,
+        cleared_by: Option<AuditActor>,
+    ) -> Result<u64, AppError> {
         let transaction = self.db.connection().begin().await?;
         audit_setting::Entity::update_many()
             .col_expr(audit_setting::Column::CleanupAuthorized, Expr::value(true))
@@ -254,6 +284,9 @@ impl AuditRepository {
             .filter(audit_setting::Column::Id.eq(AUDIT_SETTINGS_ID))
             .exec(&transaction)
             .await?;
+        if let Some(actor) = cleared_by {
+            record_in(&transaction, actor, "audit.clear", "audit", None, "changed").await?;
+        }
         transaction.commit().await?;
         Ok(result.rows_affected)
     }
