@@ -518,8 +518,25 @@ pub async fn scheduler(state: AppState) {
         match repository.due_target_ids().await {
             Ok(ids) => {
                 for id in ids {
-                    if let Err(error) = run_backup(&state, id, "scheduled").await {
-                        tracing::warn!(target_id = %id, code = backup_error_code(&error), "scheduled backup failed");
+                    match run_backup(&state, id, "scheduled").await {
+                        Ok(_) => {
+                            if let Err(error) =
+                                crate::domain::audit::AuditRepository::new(state.db.clone())
+                                    .record(
+                                        crate::domain::audit::AuditActor::System,
+                                        "backup.run",
+                                        "backup_target",
+                                        Some(id),
+                                        "changed",
+                                    )
+                                    .await
+                            {
+                                tracing::warn!(target_id = %id, error = %error, "scheduled backup audit failed");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(target_id = %id, code = backup_error_code(&error), "scheduled backup failed");
+                        }
                     }
                 }
             }

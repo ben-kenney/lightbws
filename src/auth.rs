@@ -20,6 +20,7 @@ use crate::{
     client_ip::{self, FailureReason, LoginKind},
     db::entities::session,
     domain::{
+        audit::{AuditActor, AuditRepository},
         now,
         users::{PublicUser, Role, UserRepository, hash_password, verify_password},
     },
@@ -116,6 +117,15 @@ pub async fn login(
     limits.account.clear(&account_key);
     let user = repository.record_login(model).await?;
     let (token, csrf_token) = create_session(&state, user.id).await?;
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::User(user.id),
+            "user.login",
+            "user",
+            Some(user.id),
+            "allowed",
+        )
+        .await?;
     let cookie = Cookie::build((SESSION_COOKIE, token))
         .path("/")
         .http_only(true)
@@ -155,6 +165,15 @@ pub async fn logout(
 ) -> Result<impl IntoResponse, AppError> {
     session::Entity::delete_by_id(mutation.0.session_digest)
         .exec(state.db.connection())
+        .await?;
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::User(mutation.0.user_id),
+            "user.logout",
+            "user",
+            Some(mutation.0.user_id),
+            "allowed",
+        )
         .await?;
     let expired = Cookie::build((SESSION_COOKIE, ""))
         .path("/")

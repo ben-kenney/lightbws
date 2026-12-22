@@ -243,7 +243,7 @@ async fn list_secrets(
             .user_secret(session.user_id, session.user.role, &secret)
             .await?;
         if permissions.read {
-            let mut view = WebSecret::from_model(secret, state.db.organization_key())?;
+            let mut view = WebSecret::summary(secret, state.db.organization_key())?;
             view.permissions = permissions;
             secrets.push(view);
         }

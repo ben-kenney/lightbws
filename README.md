@@ -235,7 +235,9 @@ Administrators can manage audit retention from the Web UI:
 - Enable hourly cleanup and choose a retention period from 1 to 3650 days.
 - Clear all audit events manually after confirmation.
 
-Audit events contain actor, action, resource identifier, outcome, and timestamp metadata. Secret values are never written to the audit log. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
+Audit events contain actor, action, resource identifier, outcome, and timestamp metadata. Secret values are never written to the audit log.
+
+Recorded events include single secret reads (`secret.read`), SDK bulk reads such as `bws secret list` and sync (`secret.read.bulk`, one event per request), web sign-in and sign-out (`user.login`, `user.logout`), exports and imports (`transfer.export`, `transfer.export.plaintext`, `transfer.import`, `transfer.import.replace`), backup target changes, tests and runs (`backup.target.*`, `backup.run`, with a system actor for scheduled runs), access policy changes (`policy.replace`) and audit changes (`audit.settings.update`; clearing the log leaves one `audit.clear` event naming who cleared it). The Secrets page lists keys without values; revealing, copying or editing a value reads that one secret and records `secret.read`. The database blocks normal updates and deletes against audit events; cleanup opens a transaction-scoped deletion guard.
 
 ## SDK and BWS
 

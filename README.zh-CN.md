@@ -235,7 +235,9 @@ LightBWS 按照 Bitwarden Secrets Manager 的模型实现权限系统。系统�
 - 开启自动清理后，每小时检查一次，可设置 1 至 3650 天的保留期。
 - 确认后可手动清空全部审计事件。
 
-审计事件只保存操作者、操作、资源标识、结果和时间，不会记录密钥值。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
+审计事件只保存操作者、操作、资源标识、结果和时间，不会记录密钥值。
+
+记录的事件包括：单个密钥读取（`secret.read`）、SDK 批量读取如 `bws secret list` 和同步（`secret.read.bulk`，每个请求一条）、Web 登录和退出（`user.login`、`user.logout`）、导出和导入（`transfer.export`、`transfer.export.plaintext`、`transfer.import`、`transfer.import.replace`）、备份目标的变更、测试和运行（`backup.target.*`、`backup.run`，定时运行的操作者为系统）、访问策略变更（`policy.replace`）以及审计设置变更（`audit.settings.update`；清空日志后会保留一条记录清空者的 `audit.clear` 事件）。密钥页面只列出键名而不含值；显示、复制或编辑值时才单独读取该密钥并记录 `secret.read`。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
 
 ## SDK 和 BWS
 

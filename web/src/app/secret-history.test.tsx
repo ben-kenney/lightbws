@@ -46,6 +46,7 @@ const secret: Secret = {
   projectId: null,
   key: "DATABASE_URL",
   value: "current-value",
+  hasValue: true,
   note: "",
   sdkEncrypted: true,
   deletedAt: null,

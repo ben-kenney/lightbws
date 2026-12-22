@@ -473,6 +473,15 @@ async fn create_secret(
         AccessRepository::new(state.db.clone())
             .replace_secret(id, &policies)
             .await?;
+        record_machine_event(
+            &state,
+            &auth.machine,
+            "policy.replace",
+            "secret",
+            id,
+            "changed",
+        )
+        .await?;
     }
     record_machine_event(
         &state,
@@ -525,6 +534,15 @@ async fn update_secret(
         AccessRepository::new(state.db.clone())
             .replace_secret(id, &policies)
             .await?;
+        record_machine_event(
+            &state,
+            &auth.machine,
+            "policy.replace",
+            "secret",
+            id,
+            "changed",
+        )
+        .await?;
     }
     record_machine_event(
         &state,
@@ -545,11 +563,15 @@ async fn get_secrets_by_ids(
 ) -> Result<Json<DataResponse<Vec<SdkSecret>>>, AppError> {
     let access = AccessRepository::new(state.db.clone());
     let mut data = Vec::new();
-    for model in SecretRepository::new(state.db).get_many(&input.ids).await? {
+    for model in SecretRepository::new(state.db.clone())
+        .get_many(&input.ids)
+        .await?
+    {
         if model.key_cipher.is_some() && access.machine_secret(&auth.machine, &model).await?.read {
             data.push(SdkSecret::try_from(model)?);
         }
     }
+    record_bulk_read(&state, &auth, data.len()).await?;
     Ok(Json(DataResponse { data }))
 }
 
@@ -613,7 +635,7 @@ async fn sync_secrets(
         .await?;
     transaction.commit().await?;
     let has_changes = last.is_none_or(|last| i128::from(revision) > last);
-    let access = AccessRepository::new(state.db);
+    let access = AccessRepository::new(state.db.clone());
     let secrets = if has_changes {
         let mut data = Vec::new();
         for model in models {
@@ -624,6 +646,7 @@ async fn sync_secrets(
                 data.push(SdkSecret::try_from(model)?);
             }
         }
+        record_bulk_read(&state, &auth, data.len()).await?;
         Some(DataResponse { data })
     } else {
         None
@@ -649,6 +672,23 @@ pub async fn help() -> Json<Value> {
             "secretsManager": "https://bitwarden.com/help/secrets-manager-overview/"
         }
     }))
+}
+
+/// One audit event per bulk read, instead of one per secret, recorded before any value is
+/// returned. Empty reads are not recorded.
+async fn record_bulk_read(state: &AppState, auth: &SdkAuth, count: usize) -> Result<(), AppError> {
+    if count == 0 {
+        return Ok(());
+    }
+    AuditRepository::new(state.db.clone())
+        .record(
+            AuditActor::Machine(auth.machine.id),
+            "secret.read.bulk",
+            "organization",
+            crate::api::organization_id(),
+            "allowed",
+        )
+        .await
 }
 
 async fn record_machine_event(
