@@ -398,10 +398,12 @@ pub async fn run_backup(
     } else {
         ".lightbws"
     };
+    // Read the clock once so the year and month always agree with each other.
+    let today = time::OffsetDateTime::now_utc();
     let object_key = format!(
         "lightbws/{:04}/{:02}/{}-{}{}",
-        time::OffsetDateTime::now_utc().year(),
-        u8::from(time::OffsetDateTime::now_utc().month()),
+        today.year(),
+        u8::from(today.month()),
         timestamp,
         job_id,
         suffix
@@ -589,57 +591,46 @@ async fn upload_s3(
             .map_err(|_| AppError::Validation("invalid S3 bucket host".into()))?;
     }
     path_segments.extend(full_key.split('/').filter(|segment| !segment.is_empty()));
-    replace_url_path(&mut url, &path_segments)?;
+    // The signature covers the path exactly as sent, so encode it once by the signing rules and
+    // send that same string.
+    let canonical_uri = s3_canonical_uri(&path_segments);
+    url.set_path(&canonical_uri);
     let client = secure_client(&url, allow_private).await?;
-    let timestamp = time::OffsetDateTime::now_utc();
-    let date = format!(
-        "{:04}{:02}{:02}",
-        timestamp.year(),
-        u8::from(timestamp.month()),
-        timestamp.day()
-    );
-    let amz_date = format!(
-        "{date}T{:02}{:02}{:02}Z",
-        timestamp.hour(),
-        timestamp.minute(),
-        timestamp.second()
-    );
+    let amz_date = amz_date(time::OffsetDateTime::now_utc());
     let payload_hash = hex::encode(Sha256::digest(body));
     let host = authority(&url)?;
-    let mut canonical_headers = format!(
-        "content-type:application/vnd.lightbws.backup\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    );
-    let mut signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date".to_owned();
-    if let Some(token) = credentials.session_token.as_deref() {
-        canonical_headers.push_str(&format!("x-amz-security-token:{}\n", token.trim()));
-        signed_headers.push_str(";x-amz-security-token");
+    let session_token = credentials
+        .session_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let mut headers = vec![
+        ("content-type", "application/vnd.lightbws.backup"),
+        ("host", host.as_str()),
+        ("x-amz-content-sha256", payload_hash.as_str()),
+        ("x-amz-date", amz_date.as_str()),
+    ];
+    if let Some(token) = session_token {
+        headers.push(("x-amz-security-token", token));
     }
-    let canonical_request = format!(
-        "PUT\n{}\n\n{}\n{}\n{}",
-        url.path(),
-        canonical_headers,
-        signed_headers,
-        payload_hash
-    );
-    let scope = format!("{date}/{}/s3/aws4_request", config.region);
-    let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
-        hex::encode(Sha256::digest(canonical_request.as_bytes()))
-    );
-    let signing_key = aws_signing_key(&credentials.secret_access_key, &date, &config.region)?;
-    let signature = hex::encode(hmac(&signing_key, string_to_sign.as_bytes())?);
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
-        credentials.access_key_id
-    );
+    let authorization = sign_s3_request(&S3Signing {
+        method: "PUT",
+        canonical_uri: &canonical_uri,
+        headers: &headers,
+        payload_hash: &payload_hash,
+        access_key_id: credentials.access_key_id.trim(),
+        secret_access_key: credentials.secret_access_key.trim(),
+        region: &config.region,
+        amz_date: &amz_date,
+    })?;
     let mut request = client
         .put(url)
         .header(header::CONTENT_TYPE, "application/vnd.lightbws.backup")
-        .header("x-amz-content-sha256", payload_hash)
-        .header("x-amz-date", amz_date)
+        .header("x-amz-content-sha256", &payload_hash)
+        .header("x-amz-date", &amz_date)
         .header(header::AUTHORIZATION, authorization)
         .body(body.to_vec());
-    if let Some(token) = &credentials.session_token {
+    if let Some(token) = session_token {
         request = request.header("x-amz-security-token", token);
     }
     let response = request
@@ -746,7 +737,8 @@ async fn secure_client(url: &Url, allow_private: bool) -> Result<Client, AppErro
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
+        // Archives can be large; allow time for slow links but keep the short connect timeout.
+        .timeout(Duration::from_secs(10 * 60))
         .resolve(host, pinned)
         .build()
         .map_err(AppError::internal)
@@ -1079,14 +1071,6 @@ fn append_url_path(base: &Url, segments: &[&str]) -> Result<Url, AppError> {
     Ok(url)
 }
 
-fn replace_url_path(url: &mut Url, segments: &[&str]) -> Result<(), AppError> {
-    url.path_segments_mut()
-        .map_err(|()| AppError::Validation("backup endpoint cannot contain path segments".into()))?
-        .clear()
-        .extend(segments);
-    Ok(())
-}
-
 fn authority(url: &Url) -> Result<String, AppError> {
     let host = url
         .host_str()
@@ -1095,6 +1079,92 @@ fn authority(url: &Url) -> Result<String, AppError> {
         Some(port) if port != 443 => format!("{host}:{port}"),
         _ => host.into(),
     })
+}
+
+/// Inputs to an AWS Signature Version 4 request signature for S3.
+struct S3Signing<'a> {
+    method: &'a str,
+    /// The path, already encoded by [`s3_canonical_uri`].
+    canonical_uri: &'a str,
+    /// Lower-case header names and their values. Every header listed is signed.
+    headers: &'a [(&'a str, &'a str)],
+    payload_hash: &'a str,
+    access_key_id: &'a str,
+    secret_access_key: &'a str,
+    region: &'a str,
+    /// `YYYYMMDDTHHMMSSZ`.
+    amz_date: &'a str,
+}
+
+/// Returns the `Authorization` header value for a request without a query string.
+fn sign_s3_request(request: &S3Signing<'_>) -> Result<String, AppError> {
+    let mut headers = request
+        .headers
+        .iter()
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim()))
+        .collect::<Vec<_>>();
+    headers.sort_by(|left, right| left.0.cmp(&right.0));
+    let canonical_headers = headers
+        .iter()
+        .map(|(name, value)| format!("{name}:{value}\n"))
+        .collect::<String>();
+    let signed_headers = headers
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    let canonical_request = format!(
+        "{}\n{}\n\n{canonical_headers}\n{signed_headers}\n{}",
+        request.method, request.canonical_uri, request.payload_hash
+    );
+    let date = request
+        .amz_date
+        .get(..8)
+        .ok_or_else(|| AppError::internal(anyhow::anyhow!("invalid signing date")))?;
+    let scope = format!("{date}/{}/s3/aws4_request", request.region);
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{}\n{scope}\n{}",
+        request.amz_date,
+        hex::encode(Sha256::digest(canonical_request.as_bytes()))
+    );
+    let signing_key = aws_signing_key(request.secret_access_key, date, request.region)?;
+    let signature = hex::encode(hmac(&signing_key, string_to_sign.as_bytes())?);
+    Ok(format!(
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        request.access_key_id
+    ))
+}
+
+/// Encodes path segments the way S3 signatures require: every byte except `A-Z a-z 0-9 - . _ ~`
+/// is percent-encoded, and segments are joined with `/`.
+fn s3_canonical_uri(segments: &[&str]) -> String {
+    let mut uri = String::new();
+    for segment in segments {
+        uri.push('/');
+        for byte in segment.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                uri.push(char::from(byte));
+            } else {
+                uri.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    if uri.is_empty() {
+        uri.push('/');
+    }
+    uri
+}
+
+fn amz_date(timestamp: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        timestamp.year(),
+        u8::from(timestamp.month()),
+        timestamp.day(),
+        timestamp.hour(),
+        timestamp.minute(),
+        timestamp.second()
+    )
 }
 
 fn aws_signing_key(secret: &str, date: &str, region: &str) -> Result<Vec<u8>, AppError> {
@@ -1191,9 +1261,75 @@ pub(crate) fn validate_restored_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        append_url_path, is_allowed_backup_ip, is_public_ip, normalize_prefix, replace_url_path,
-    };
+    use super::{S3Signing, s3_canonical_uri, sign_s3_request};
+
+    const EXAMPLE_SECRET: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+    // Example requests from the Amazon S3 Signature Version 4 documentation.
+    #[test]
+    fn signs_the_published_s3_get_example() {
+        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let authorization = sign_s3_request(&S3Signing {
+            method: "GET",
+            canonical_uri: &s3_canonical_uri(&["test.txt"]),
+            headers: &[
+                ("host", "examplebucket.s3.amazonaws.com"),
+                ("range", "bytes=0-9"),
+                ("x-amz-content-sha256", empty),
+                ("x-amz-date", "20130524T000000Z"),
+            ],
+            payload_hash: empty,
+            access_key_id: "AKIAIOSFODNN7EXAMPLE",
+            secret_access_key: EXAMPLE_SECRET,
+            region: "us-east-1",
+            amz_date: "20130524T000000Z",
+        })
+        .unwrap();
+        assert_eq!(
+            authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+             SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, \
+             Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        );
+    }
+
+    #[test]
+    fn signs_the_published_s3_put_example_with_an_encoded_key() {
+        let payload = "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072";
+        let uri = s3_canonical_uri(&["test$file.text"]);
+        assert_eq!(uri, "/test%24file.text");
+        let authorization = sign_s3_request(&S3Signing {
+            method: "PUT",
+            canonical_uri: &uri,
+            headers: &[
+                ("date", "Fri, 24 May 2013 00:00:00 GMT"),
+                ("host", "examplebucket.s3.amazonaws.com"),
+                ("x-amz-content-sha256", payload),
+                ("x-amz-date", "20130524T000000Z"),
+                ("x-amz-storage-class", "REDUCED_REDUNDANCY"),
+            ],
+            payload_hash: payload,
+            access_key_id: "AKIAIOSFODNN7EXAMPLE",
+            secret_access_key: EXAMPLE_SECRET,
+            region: "us-east-1",
+            amz_date: "20130524T000000Z",
+        })
+        .unwrap();
+        assert!(authorization.ends_with(
+            "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+        ));
+    }
+
+    #[test]
+    fn encodes_reserved_characters_in_s3_paths() {
+        assert_eq!(
+            s3_canonical_uri(&["bucket", "my backups+1", "a=b@c:d,e~f"]),
+            "/bucket/my%20backups%2B1/a%3Db%40c%3Ad%2Ce~f"
+        );
+        assert_eq!(s3_canonical_uri(&["ключ"]), "/%D0%BA%D0%BB%D1%8E%D1%87");
+    }
+
+    use super::{append_url_path, is_allowed_backup_ip, is_public_ip, normalize_prefix};
     use reqwest::Url;
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -1262,11 +1398,14 @@ mod tests {
             "https://dav.example.com/tenant/backups/%252e%252e/archive.lightbws"
         );
 
+        // S3 paths are sent exactly as signed: the URL keeps the canonical encoding unchanged.
         let mut s3 = Url::parse("https://s3.example.com").unwrap();
-        replace_url_path(&mut s3, &["bucket", "%2e%2e", "archive.lightbws"]).unwrap();
+        let canonical = s3_canonical_uri(&["bucket", "%2e%2e", "my archive+1.lightbws"]);
+        s3.set_path(&canonical);
+        assert_eq!(s3.path(), canonical);
         assert_eq!(
             s3.as_str(),
-            "https://s3.example.com/bucket/%252e%252e/archive.lightbws"
+            "https://s3.example.com/bucket/%252e%252e/my%20archive%2B1.lightbws"
         );
     }
 }

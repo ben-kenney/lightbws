@@ -1,4 +1,5 @@
-//! Audit events for sign-ins, bulk reads and sensitive administrator operations, and the web
+//! Audit events for sign-ins, bulk reads and sensitive administrator operations, what happens when
+//! an audit write fails, session cookies and cleanup, and the web
 //! secret list leaving values out.
 
 use axum::{
@@ -42,6 +43,10 @@ struct Session {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_cookie_secure(false).await
+    }
+
+    async fn with_cookie_secure(cookie_secure: bool) -> Self {
         let data = tempfile::tempdir().expect("tempdir");
         let db = Database::connect(
             &data.path().join("audit.sqlite3"),
@@ -57,7 +62,7 @@ impl Fixture {
             bind: "127.0.0.1:0".parse().unwrap(),
             data_dir: data.path().into(),
             bootstrap_admin: None,
-            cookie_secure: false,
+            cookie_secure,
             master_key: None,
             organization_key_file: None,
             ip_header: None,
@@ -413,4 +418,144 @@ async fn response_json(response: axum::response::Response) -> Value {
         .expect("body")
         .to_bytes();
     serde_json::from_slice(&body).expect("json")
+}
+
+#[tokio::test]
+async fn a_failed_audit_write_never_hides_a_committed_change_or_leaks_a_read() {
+    let fixture = Fixture::new().await;
+    let project = ProjectRepository::new(fixture.db.clone())
+        .create_sdk("Application")
+        .await
+        .expect("project");
+    let secret = SecretRepository::new(fixture.db.clone())
+        .create_web("API_TOKEN", "first-value", "", project.id)
+        .await
+        .expect("secret");
+    let session = fixture.login().await;
+    fixture
+        .db
+        .connection()
+        .execute_unprepared("DROP TABLE audit_events")
+        .await
+        .expect("drop audit table");
+
+    let update = fixture
+        .call(
+            Method::PUT,
+            &format!("/api/v1/secrets/{}", secret.id),
+            Some(json!({
+                "key": "API_TOKEN",
+                "value": "second-value",
+                "note": "",
+                "projectId": project.id,
+            })),
+            &session,
+        )
+        .await;
+    assert_eq!(update.status(), StatusCode::OK);
+    let stored = SecretRepository::new(fixture.db.clone())
+        .get(secret.id)
+        .await
+        .expect("stored secret");
+    let stored =
+        lightbws::domain::secrets::WebSecret::from_model(stored, fixture.db.organization_key())
+            .expect("readable secret");
+    assert_eq!(stored.value.as_deref(), Some("second-value"));
+
+    let read = fixture
+        .call(
+            Method::GET,
+            &format!("/api/v1/secrets/{}", secret.id),
+            None,
+            &session,
+        )
+        .await;
+    assert_eq!(read.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = read.into_body().collect().await.unwrap().to_bytes();
+    assert!(!String::from_utf8_lossy(&body).contains("second-value"));
+}
+
+#[tokio::test]
+async fn logout_cookies_match_login_cookies_and_expired_sessions_are_purged() {
+    let fixture = Fixture::with_cookie_secure(true).await;
+    let login = fixture
+        .request(json_request(
+            Method::POST,
+            "/api/v1/auth/login",
+            Some(json!({ "username": "admin", "password": "test-password-123" })),
+            None,
+            None,
+        ))
+        .await;
+    assert_eq!(login.status(), StatusCode::OK);
+    let attributes = |response: &axum::response::Response| {
+        let mut cookies = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| {
+                let value = value.to_str().unwrap();
+                let mut parts = value.split(';').map(str::trim);
+                let name = parts.next().unwrap().split('=').next().unwrap().to_owned();
+                let mut attributes = parts
+                    .filter(|part| !part.starts_with("Max-Age") && !part.starts_with("Expires"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                attributes.sort();
+                (name, attributes)
+            })
+            .collect::<Vec<_>>();
+        cookies.sort();
+        cookies
+    };
+    let login_attributes = attributes(&login);
+    let cookies = login
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let csrf = response_json(login).await["csrfToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let logout = fixture
+        .call(
+            Method::POST,
+            "/api/v1/auth/logout",
+            None,
+            &Session { cookies, csrf },
+        )
+        .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert_eq!(attributes(&logout), login_attributes);
+    assert_eq!(login_attributes.len(), 2);
+    assert!(
+        login_attributes
+            .iter()
+            .all(|(_, attributes)| attributes.iter().any(|part| part == "Secure"))
+    );
+
+    // A second sign-in leaves a live session; age it past expiry and purge.
+    fixture.login().await;
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM sessions").await,
+        1
+    );
+    fixture
+        .db
+        .connection()
+        .execute_unprepared("UPDATE sessions SET created_at = 1, expires_at = 2")
+        .await
+        .expect("expire sessions");
+    let removed = lightbws::auth::purge_expired_sessions(&fixture.db)
+        .await
+        .expect("purge");
+    assert_eq!(removed, 1);
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM sessions").await,
+        0
+    );
 }

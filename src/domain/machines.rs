@@ -220,10 +220,6 @@ impl MachineRepository {
         credential: &AuthenticatedMachineCredential,
     ) -> Result<(String, i64), AppError> {
         let transaction = self.db.connection().begin().await?;
-        machine_session::Entity::delete_many()
-            .filter(machine_session::Column::ExpiresAt.lte(now()))
-            .exec(&transaction)
-            .await?;
         let token = random_secret()?;
         let created_at = now();
         let access_token =

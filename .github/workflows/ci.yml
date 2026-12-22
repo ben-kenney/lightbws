@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Lets the image publishing workflow run these checks first and publish only if they pass.
+  workflow_call:
 
 permissions:
   contents: read

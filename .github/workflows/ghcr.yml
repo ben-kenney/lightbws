@@ -1,7 +1,8 @@
 name: Publish image to GHCR
 
 # Builds the container image and publishes it to ghcr.io/<owner>/<repo> on every push to main
-# and on version tags. Uses only the built-in GITHUB_TOKEN, so no extra secrets are needed.
+# and on version tags, after the CI checks pass for that commit. Uses only the built-in
+# GITHUB_TOKEN, so no extra secrets are needed.
 #
 # Tags:
 #   push to main  -> :main, :sha-<short sha>
@@ -25,8 +26,16 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
+  # Run the full CI checks first, so an image is never published from a commit that fails them.
+  verify:
+    name: CI checks
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: verify
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:

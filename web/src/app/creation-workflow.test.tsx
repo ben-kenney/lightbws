@@ -672,8 +672,6 @@ describe("unified creation workflow", () => {
     if (action === "Save") {
       expect(mocks.updateMachineAccess).toHaveBeenCalledTimes(1)
       expect(mocks.updateMachineAccess).toHaveBeenCalledWith(issuedMachine.id, {
-        users: [],
-        groups: [],
         projects: [{ granteeId: project.id, read: true, write: true }],
       })
     } else {

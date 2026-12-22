@@ -6,6 +6,31 @@ LightBWS 是一个可持久化、自托管的 Bitwarden Secrets Manager server�
 
 [English](README.md)
 
+## 本分支的改动
+
+本仓库是 [ca-x/lightbws](https://github.com/ca-x/lightbws) 的分支，在上游 0.2.7 的基础上增加了以下改动。每项改动都以单独的拉取请求合并，详细说明见下方链接的章节。
+
+| 改动 | 拉取请求 |
+| --- | --- |
+| 每个实例使用自己的组织密钥，不再使用公开的旧版共享密钥，并为已有数据提供升级路径。见[组织密钥](#组织密钥)。 | [#3](https://github.com/ben-kenney/lightbws/pull/3) |
+| 每次被拒绝的 Web 或 SDK 登录都会连同客户端地址写入日志，供 fail2ban 使用。见 [fail2ban](docs/fail2ban.md)。 | [#5](https://github.com/ben-kenney/lightbws/pull/5) |
+| 每个密钥的版本历史，可以恢复旧版本。见[密钥版本历史](#密钥版本历史)。 | [#6](https://github.com/ben-kenney/lightbws/pull/6) |
+| 可选的两步验证登录，支持身份验证器应用和恢复码。见[两步验证登录](#两步验证登录)。 | [#7](https://github.com/ben-kenney/lightbws/pull/7) |
+| 通行密钥，可作为第二步验证，也可单独登录。见[通行密钥](#通行密钥)。 | [#8](https://github.com/ben-kenney/lightbws/pull/8) |
+| 从 `main` 和版本标签发布容器镜像到 GHCR。见[发布](#发布)。 | [#9](https://github.com/ben-kenney/lightbws/pull/9) |
+| 合并上游 0.2.7。 | [#13](https://github.com/ben-kenney/lightbws/pull/13) |
+| 表格、对话框和搜索在手机上可用。见[移动端](#移动端)。 | [#14](https://github.com/ben-kenney/lightbws/pull/14) |
+| 机器账户访问令牌增加 **创建日期** 列。 | [#15](https://github.com/ben-kenney/lightbws/pull/15) |
+| 安全修复：SDK 客户端不能再修改访问策略或编辑回收站中的密钥；未知用户登录与已知用户耗时相同，并按地址限速；备份地址过滤补上 IPv6 漏洞，并可按需允许私有网络目标；密钥列表不再包含值，批量读取会写入审计；旧版本只对在其所属项目中有读取权限的人显示；密钥材料在内存中会被清除；密码至少需要 12 个字符。 | [#16](https://github.com/ben-kenney/lightbws/pull/16) |
+| **不兼容变更：** 移除机器账户上的用户和用户组授权（此前会保存但从未生效）；过期会话每小时清理一次，退出登录的 Cookie 属性与登录时一致；S3 请求签名正确编码路径；审计写入失败不再让已完成的修改返回错误；只有 CI 通过后才发布镜像。见[从上游升级](#从上游升级)。 | [#17](https://github.com/ben-kenney/lightbws/pull/17) |
+
+### 从上游升级
+
+除[从 0.2.7 及更早版本升级](#从-027-及更早版本升级)中的步骤外，大多数改动无需额外操作。以下两点与上游行为不同：
+
+- **机器账户不再接受用户或用户组授权。** 上游会保存这些授权，但从未使用：机器账户始终只能由管理员管理。机器账户的 **管理访问权限** 对话框现在只提供项目，`PUT /api/v1/machines/{id}/access` 会拒绝授予用户或用户组的请求，SDK 路由 `PUT /api/service-accounts/{id}/access-policies/people` 会拒绝任何授权。旧版本保存的授权仍保留在数据库和归档中，因此旧归档仍可导入，但不会产生任何效果。发送这类授权的脚本需要停止发送。
+- **创建或修改密码时，密码至少需要 12 个字符。** 已有密码仍可继续使用。
+
 ## Secrets Manager 不是密码管理器
 
 LightBWS 实现的是 Bitwarden Secrets Manager 工作流。Secrets Manager 和密码管理器都会保护敏感数据，但它们面向的用户、接入方式和使用场景完全不同。
@@ -217,7 +242,7 @@ LightBWS 按照 Bitwarden Secrets Manager 的模型实现权限系统。系统�
 | 机器账户 | 代表 CI/CD、应用和其他非人工客户端。 | 使用一次性访问令牌认证，每个项目可以配置不同权限。 |
 | 密钥 | 保存一组敏感名称和值；通过网页管理时可以不属于项目。 | 可以直接为用户、用户组或机器账户增加只读或读写权限，并与项目权限叠加。 |
 
-管理员负责管理用户、用户组、机器账户、项目和授权。普通成员只能看到自己可读取的项目与密钥。读写权限决定用户能否创建、编辑、移动或删除密钥。系统会在每次请求时计算用户组继承关系，因此修改权限后无需重启服务或客户端。
+管理员负责管理用户、用户组、机器账户、项目和授权。机器账户及其令牌只能由管理员管理；机器账户可以获得项目和密钥授权，但不接受用户或用户组授权。普通成员只能看到自己可读取的项目与密钥。读写权限决定用户能否创建、编辑、移动或删除密钥。系统会在每次请求时计算用户组继承关系，因此修改权限后无需重启服务或客户端。
 
 ## 密钥版本历史
 
@@ -268,11 +293,11 @@ Web 界面用户可以为登录增加第二步验证，支持任意基于时间�
 
 审计事件只保存操作者、操作、资源标识、结果和时间，不会记录密钥值。
 
-记录的事件包括：单个密钥读取（`secret.read`）、SDK 批量读取如 `bws secret list` 和同步（`secret.read.bulk`，每个请求一条）、Web 登录和退出（`user.login`、`user.logout`）、导出和导入（`transfer.export`、`transfer.export.plaintext`、`transfer.import`、`transfer.import.replace`）、备份目标的变更、测试和运行（`backup.target.*`、`backup.run`，定时运行的操作者为系统）、访问策略变更（`policy.replace`）以及审计设置变更（`audit.settings.update`；清空日志后会保留一条记录清空者的 `audit.clear` 事件）。密钥页面只列出键名而不含值；显示、复制或编辑值时才单独读取该密钥并记录 `secret.read`。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
+记录的事件包括：单个密钥读取（`secret.read`）、SDK 批量读取如 `bws secret list` 和同步（`secret.read.bulk`，每个请求一条）、Web 登录和退出（`user.login`、`user.logout`）、导出和导入（`transfer.export`、`transfer.export.plaintext`、`transfer.import`、`transfer.import.replace`）、备份目标的变更、测试和运行（`backup.target.*`、`backup.run`，定时运行的操作者为系统）、访问策略变更（`policy.replace`）以及审计设置变更（`audit.settings.update`；清空日志后会保留一条记录清空者的 `audit.clear` 事件）。密钥页面只列出键名而不含值；显示、复制或编辑值时才单独读取该密钥并记录 `secret.read`。会交出数据的事件（读取和导出）在数据返回之前写入，无法写入时请求失败。其他事件在修改保存之后写入；如果写入失败，错误会记录到日志，请求仍然成功，因此已完成的修改不会被报告为失败。数据库禁止普通代码修改或删除审计事件，清理操作只能在受控事务中临时打开删除闸门。
 
 ## SDK 和 BWS
 
-LightBWS 实现官方 SDK 使用的 Secrets Manager 路由。网页新建项目和 Secret 默认都兼容 BWS，不需要选择网页或 SDK 类型。无项目 Secret 也按 Bitwarden 密文保存，通过直接授权机器账户即可在 BWS 使用；项目用于继承权限，并提供 fnox 所需的项目 ID。请在网页创建机器账户、复制一次性凭据、授予一个或多个项目或单个 Secret，再将客户端指向 LightBWS 基础地址。凭据交换会签发随机的一小时 Bearer 令牌，并将摘要写入 SQLite。每次 SDK 请求都会检查令牌是否过期，以及机器账户是否仍处于有效状态。
+LightBWS 实现官方 SDK 使用的 Secrets Manager 路由。网页新建项目和 Secret 默认都兼容 BWS，不需要选择网页或 SDK 类型。无项目 Secret 也按 Bitwarden 密文保存，通过直接授权机器账户即可在 BWS 使用；项目用于继承权限，并提供 fnox 所需的项目 ID。请在网页创建机器账户、复制一次性凭据、授予一个或多个项目或单个 Secret，再将客户端指向 LightBWS 基础地址。凭据交换会签发随机的一小时 Bearer 令牌，并将摘要写入 SQLite。过期的 Web 会话和机器会话每小时删除一次。每次 SDK 请求都会检查令牌是否过期，以及机器账户是否仍处于有效状态。
 
 请使用 Web 界面创建的机器账号。访问令牌显示时请完整复制：冒号后的部分是 LightBWS 不会保存的每令牌密钥，令牌丢失后无法再次显示，只能重新创建。
 
@@ -335,8 +360,8 @@ fnox exec -- npm start
 - 默认禁止明文归档。只有设置 `LIGHTBWS_ALLOW_PLAINTEXT_BACKUPS=true` 后，界面才允许为单次导出或单个备份目标显式选择明文；已有和新建目标仍默认加密。明文文件使用 `.plain.lightbws` 后缀，界面会要求二次确认。
 - 明文归档导入时不需要口令或 `master.key`。如果包含完整实例范围，同样可以重建持久化数据库，但任何能读取该文件的人都能直接读取其中的密钥和凭据。
 - 远程凭据使用 AES-256-GCM 加密保存在 SQLite 中，API 永远不会返回这些凭据。
-- 备份地址必须使用 HTTPS，并且只能解析到公网 IP。程序禁用重定向以降低 SSRF 风险。
-- S3 上传使用 AWS Signature Version 4。WebDAV 上传会先创建所需目录，再使用 `PUT` 上传。
+- 备份地址必须使用 HTTPS，并且只能解析到公网 IP；设置 `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS=true` 后也允许私有网络。程序禁用重定向以降低 SSRF 风险。
+- S3 上传使用 AWS Signature Version 4，对象键的每一段都会进行百分号编码，因此包含空格或符号的前缀也能正确签名。WebDAV 上传会先创建所需目录，再使用 `PUT` 上传。单次上传最长可用十分钟。
 - 导出快照在事务中保持一致，明文大小限制为 64 MiB，以控制内存占用。
 
 ## 集成
@@ -413,4 +438,8 @@ gh workflow run release.yml --ref main -f tag=v0.2.7
 
 发布前会再次核对原标签，不额外传入旧版 `target_commitish`，避免触发不必要的工作流写入权限要求。
 
-Docker 工作流会在 GitHub 原生 Runner 上分别构建 `linux/amd64` 和 `linux/arm64`，再将相同的多架构标签发布到 `ghcr.io/ca-x/lightbws` 和 `docker.io/czyt/lightbws`。仓库或组织需要提供 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN` 两个 secret。每个发布压缩包包含二进制、两种语言的 README 和许可证，并提供独立的 SHA-256 校验文件。前端文件已经嵌入二进制。
+Docker 工作流会在 GitHub 原生 Runner 上分别构建 `linux/amd64` 和 `linux/arm64`，再将相同的多架构标签发布到 `ghcr.io/ca-x/lightbws` 和 `docker.io/czyt/lightbws`。仓库或组织需要提供 `DOCKERHUB_USERNAME` 和 `DOCKERHUB_TOKEN` 两个 secret；缺少它们时，Docker 工作流会在第一步失败，不发布任何内容。
+
+GHCR 工作流（`.github/workflows/ghcr.yml`）不需要额外的 secret。每次推送到 `main` 或推送 `vX.Y.Z` 标签时，它会先运行完整的 CI 检查，只有全部通过才构建两个架构并发布 `ghcr.io/<owner>/<repo>`：`main` 发布 `:main` 和 `:sha-<短 SHA>`，标签发布 `:X.Y.Z`、`:X.Y`、`:latest` 和 `:sha-<短 SHA>`。
+
+每个发布压缩包包含二进制、两种语言的 README 和许可证，并提供独立的 SHA-256 校验文件。前端文件已经嵌入二进制。

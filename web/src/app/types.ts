@@ -41,7 +41,7 @@ export interface GrantInput { granteeId: string; read: boolean; write: boolean }
 export interface AccessPolicy { users: NamedGrant[]; groups: NamedGrant[]; machines: NamedGrant[] }
 export interface AccessPolicyInput { users: GrantInput[]; groups: GrantInput[]; machines: GrantInput[] }
 export interface MachineAccess { users: NamedGrant[]; groups: NamedGrant[]; projects: NamedGrant[] }
-export interface MachineAccessInput { users: GrantInput[]; groups: GrantInput[]; projects: GrantInput[] }
+export interface MachineAccessInput { projects: GrantInput[] }
 
 export interface S3Config { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean }
 export interface WebDavConfig { endpoint: string; prefix: string }

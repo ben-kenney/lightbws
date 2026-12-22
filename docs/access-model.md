@@ -81,7 +81,9 @@ The generated Bitwarden access-policy routes implemented from the local SDK sour
 - `GET|PUT /api/projects/{id}/access-policies/service-accounts`
 - `GET /api/secrets/{id}/access-policies`
 - `GET|PUT /api/service-accounts/{id}/granted-policies`
-- `GET|PUT /api/service-accounts/{id}/access-policies/people`
+- `GET|PUT /api/service-accounts/{id}/access-policies/people` (reads return grants saved by older
+  versions; writes that grant any user or group are refused, because these grants never had an
+  effect)
 
 Generated response field names and object wrappers are preserved. Empty request arrays replace the
 corresponding policy set. Replacement is transactional and rejects unknown grantees or invalid
@@ -93,7 +95,8 @@ permission pairs before changing any grant.
 - Secret responses include effective `read` and `write` permissions.
 - `GET|PUT /api/v1/projects/{id}/access` manages user, group, and machine grants.
 - `GET|PUT /api/v1/secrets/{id}/access` manages direct user, group, and machine grants.
-- `GET|PUT /api/v1/machines/{id}/access` atomically manages user/group visibility and project grants.
+- `GET|PUT /api/v1/machines/{id}/access` atomically replaces the machine account's project grants.
+  Requests that grant users or groups are refused; only administrators manage machine accounts.
 - `GET|POST /api/v1/admin/groups` lists and creates groups.
 - `PUT|DELETE /api/v1/admin/groups/{id}` edits or removes groups.
 - `GET|PUT /api/v1/admin/groups/{id}/members` lists or replaces group membership.
