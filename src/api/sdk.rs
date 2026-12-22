@@ -25,6 +25,7 @@ use crate::{
         secrets::SecretRepository,
     },
     error::AppError,
+    rate_limit,
     sdk_models::{
         CreateProjectRequest, CreateSecretRequest, DataResponse, DeleteResult, GetByIdsRequest,
         IdentifierProject, SdkProject, SdkSecret, SecretAccessPoliciesRequests, SecretIdentifier,
@@ -125,19 +126,29 @@ async fn token(
     request_headers: HeaderMap,
     Form(payload): Form<TokenRequest>,
 ) -> Result<Json<TokenResponse>, AppError> {
-    let result = exchange_token(&state, &payload).await;
-    if matches!(result, Err(AppError::Unauthorized)) {
-        let client = client_ip::resolve(
-            &request_headers,
-            peer.map(|peer| peer.0.0),
-            state.ip_header.as_ref(),
-        );
+    let client = client_ip::resolve(
+        &request_headers,
+        peer.map(|peer| peer.0.0),
+        state.ip_header.as_ref(),
+    );
+    let refuse = |reason| {
         client_ip::log_login_failure(
             LoginKind::Machine,
             client,
-            FailureReason::InvalidCredentials,
+            reason,
             payload.client_id.as_deref().unwrap_or_default(),
         );
+    };
+    let limiter = &state.login_limits.machine_address;
+    let address_key = rate_limit::address_key(client);
+    if !limiter.check(&address_key) {
+        refuse(FailureReason::RateLimited);
+        return Err(AppError::RateLimited);
+    }
+    let result = exchange_token(&state, &payload).await;
+    if matches!(result, Err(AppError::Unauthorized)) {
+        limiter.record_failure(&address_key);
+        refuse(FailureReason::InvalidCredentials);
     }
     result
 }
