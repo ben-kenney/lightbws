@@ -11,6 +11,7 @@ pub mod sdk_crypto;
 pub mod sdk_models;
 pub mod totp;
 pub mod web;
+pub mod webauthn;
 
 use std::sync::Arc;
 
@@ -47,6 +48,8 @@ pub struct AppState {
     pub(crate) ip_header: Option<HeaderName>,
     pub require_2fa: TwoFactorPolicy,
     pub(crate) second_factor_failures: Arc<RateLimiter>,
+    /// The site passkeys are bound to. `None` turns passkeys off.
+    pub passkeys: Option<webauthn::RelyingParty>,
 }
 
 impl AppState {
@@ -66,6 +69,7 @@ impl AppState {
                 rate_limit::WINDOW,
                 rate_limit::CAPACITY,
             )),
+            passkeys: config.public_url.clone(),
         }
     }
 
