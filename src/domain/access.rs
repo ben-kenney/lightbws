@@ -190,6 +190,32 @@ impl AccessRepository {
         role: Role,
         model: &secret::Model,
     ) -> Result<Permission, AppError> {
+        self.user_secret_in_project(user_id, role, model, model.project_id.as_deref())
+            .await
+    }
+
+    /// The user's access to an old version of `model` that was stored while the secret
+    /// belonged to `project_id`: the secret's direct grants plus the user's access to that
+    /// project. Moving a secret into a wider project therefore does not open up the values it
+    /// had in the old one.
+    pub async fn user_secret_version(
+        &self,
+        user_id: Uuid,
+        role: Role,
+        model: &secret::Model,
+        project_id: Option<&str>,
+    ) -> Result<Permission, AppError> {
+        self.user_secret_in_project(user_id, role, model, project_id)
+            .await
+    }
+
+    async fn user_secret_in_project(
+        &self,
+        user_id: Uuid,
+        role: Role,
+        model: &secret::Model,
+        project_id: Option<&str>,
+    ) -> Result<Permission, AppError> {
         if role == Role::Admin {
             return Ok(Permission::FULL);
         }
@@ -217,7 +243,7 @@ impl AccessRepository {
             ],
         )
         .await?;
-        let inherited = if let Some(project_id) = &model.project_id {
+        let inherited = if let Some(project_id) = project_id {
             let project_id = Uuid::parse_str(project_id).map_err(AppError::internal)?;
             if project::Entity::find_by_id(project_id.to_string())
                 .filter(project::Column::DeletedAt.is_null())

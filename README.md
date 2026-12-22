@@ -221,7 +221,7 @@ Changing a secret's key, value, or note keeps the content that was replaced. Thi
 
 - Open **Version history** on a secret to see when each version was replaced, by whom, and which fields changed. The list never contains values; showing one version fetches it on request and writes a `secret.version.read` audit event.
 - **Restore this version** needs write access to the secret. It restores the key, value, and note only, leaves the project and access policy alone, and keeps the content it replaces as a new version, so a restore can itself be undone. SDK clients see the restored value on their next sync.
-- Viewing history needs read access to the secret. Administrators can clear one secret's history without deleting the secret.
+- Viewing history needs read access to the secret. Each version also remembers the project the secret was in when it was replaced, and is only shown to someone who can read the secret in that project (or has a direct grant on the secret). Moving a secret into a wider project therefore does not reveal the values it had in the old one. Restoring a version needs the same access. Administrators can clear one secret's history without deleting the secret.
 - Each secret keeps its newest `LIGHTBWS_SECRET_HISTORY_LIMIT` versions (20 by default); older ones are dropped as new ones are recorded. Moving a secret to the trash keeps its history; deleting it permanently deletes the history too.
 - History is stored exactly like current secrets, encrypted under the organization key, and travels with secrets in backups and exports.
 
