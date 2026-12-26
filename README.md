@@ -6,30 +6,73 @@ LightBWS is a persistent, self-hosted Bitwarden Secrets Manager server. It combi
 
 [简体中文](README.zh-CN.md)
 
-## Changes in this fork
+## How this fork differs from upstream
 
-This fork of [ca-x/lightbws](https://github.com/ca-x/lightbws) adds the following on top of upstream 0.2.7. Each change was merged as its own pull request and is described in more detail in the sections linked below.
+This is a fork of [ca-x/lightbws](https://github.com/ca-x/lightbws). It contains everything in upstream 0.2.7 plus the changes below. It has no releases or version tags of its own, and **upstream's images and release binaries do not contain any of these changes**. To run this fork, use the image `ghcr.io/ben-kenney/lightbws:main` or build from source.
 
-| Change | Pull request |
+### At a glance
+
+| Area | Upstream 0.2.7 | This fork |
+| --- | --- | --- |
+| Encryption of stored Secrets and project names | One key derived from constants published in the repository, the same for every installation, so a copy of the database can be decrypted by anyone | A random key unique to each installation, kept in a keyfile outside the data directory. See [Organization key](#organization-key). |
+| Web sign-in | Password only | Password, plus optional authenticator-app codes with recovery codes, or passkeys. See [Two-factor sign-in](#two-factor-sign-in) and [Passkeys](#passkeys). |
+| Minimum password length | None | 12 characters for new and changed passwords |
+| Failed sign-ins | Not logged with the client address | Logged with the client address in a format fail2ban reads, rate limited per address, and as slow for unknown users as for real ones. See [fail2ban](docs/fail2ban.md). |
+| Secret history | Only the current value is kept | Earlier versions are kept (20 by default) and can be restored. See [Secret version history](#secret-version-history). |
+| Machine account access | Users and groups could be granted access, but the grants were never enforced | Projects only. User and group grants are refused. |
+| Secrets list in the Web UI | Loads every value with the list | Loads keys only. Revealing, copying or editing a value reads that one Secret and is audited. |
+| SDK clients | Could change access policies and edit trashed Secrets | Can do neither. Bulk reads such as `bws secret list` are audited. |
+| Backup targets | Public addresses only, with gaps in the IPv6 checks | IPv6 gaps closed. Private networks can be allowed with `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS=true`. |
+| Fixed-credential test account (`LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT`) | Available, off by default | Removed. LightBWS refuses to start while it is `true`. |
+| Phones | Tables and dialogs are hard to use on small screens | Tables, dialogs and search adapt to small screens. See [Mobile](#mobile). |
+| Machine access tokens | No creation date shown | A **Date created** column |
+| Container image | `ghcr.io/ca-x/lightbws`, `docker.io/czyt/lightbws` | `ghcr.io/ben-kenney/lightbws` (`:main` and `:sha-<commit>`), published only after CI passes |
+| Docker volumes | `/data` | `/data` and `/keys` (the keyfile). Back up both. |
+
+Smaller fixes: expired sessions are deleted every hour, sign-out cookies use the same attributes as sign-in cookies, S3 uploads are signed with the exact path that is sent, a failed audit write no longer reports a completed change as an error, and key material is wiped from memory when it is no longer needed.
+
+### New settings
+
+| Variable | Purpose |
 | --- | --- |
-| Per-instance organization key instead of the shared legacy key, with upgrade paths for existing data. See [Organization key](#organization-key). | [#3](https://github.com/ben-kenney/lightbws/pull/3) |
-| Every refused Web or SDK sign-in is logged with the client address for fail2ban. See [fail2ban](docs/fail2ban.md). | [#5](https://github.com/ben-kenney/lightbws/pull/5) |
-| Per-secret version history with restore. See [Secret version history](#secret-version-history). | [#6](https://github.com/ben-kenney/lightbws/pull/6) |
-| Optional two-factor sign-in with an authenticator app and recovery codes. See [Two-factor sign-in](#two-factor-sign-in). | [#7](https://github.com/ben-kenney/lightbws/pull/7) |
-| Passkeys, as a second step or on their own. See [Passkeys](#passkeys). | [#8](https://github.com/ben-kenney/lightbws/pull/8) |
-| Container image published to GHCR from `main` and version tags. See [Publishing](#publishing). | [#9](https://github.com/ben-kenney/lightbws/pull/9) |
-| Upstream 0.2.7 merged in. | [#13](https://github.com/ben-kenney/lightbws/pull/13) |
-| Tables, dialogs and search that work on phones. See [Mobile](#mobile). | [#14](https://github.com/ben-kenney/lightbws/pull/14) |
-| A **Date created** column for machine access tokens. | [#15](https://github.com/ben-kenney/lightbws/pull/15) |
-| Security fixes: SDK clients can no longer change access policies or edit trashed secrets; sign-in costs the same for unknown users and is rate limited per address; the backup address filter closes IPv6 gaps and can allow private targets on request; the Secrets list no longer carries values and bulk reads are audited; old versions are only shown to people who could read them in their project; key material is wiped from memory; passwords need at least 12 characters. | [#16](https://github.com/ben-kenney/lightbws/pull/16) |
-| **Breaking:** user and group access on machine accounts is removed (it was saved but never enforced); expired sessions are cleaned up hourly and sign-out cookies match sign-in cookies; S3 request signing encodes paths correctly; a failed audit write no longer turns a completed change into an error; images are published only after CI passes. See [Upgrading from upstream](#upgrading-from-upstream). | [#17](https://github.com/ben-kenney/lightbws/pull/17) |
+| `LIGHTBWS_ORGANIZATION_KEY_FILE` | Where the organization keyfile lives. Required outside Docker; the image uses `/keys/organization.key`. |
+| `LIGHTBWS_PUBLIC_URL` | The address users open in the browser. Turns on passkeys. |
+| `LIGHTBWS_RESET_2FA_FOR` | Removes one user's second factor at startup, for a locked-out administrator. |
+| `LIGHTBWS_SECRET_HISTORY_LIMIT` | How many earlier versions to keep per Secret (default `20`). |
+| `LIGHTBWS_IP_HEADER` | The header that carries the client address behind a reverse proxy, such as `X-Real-IP`. |
+| `LIGHTBWS_LOG_FILE` | A plain-text copy of the log, for example for fail2ban. |
+| `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS` | Allows backup endpoints on private networks. |
+
+All of them are optional except the keyfile path outside Docker. Full descriptions are in [Configuration](#configuration).
 
 ### Upgrading from upstream
 
-Most changes need nothing from you beyond the steps in [Upgrading from 0.2.7 or earlier](#upgrading-from-027-or-earlier). Two behave differently from upstream:
+Moving an upstream installation to this fork is one-way. Read this before you switch:
 
+- **Back up the data volume first.** On first start the fork moves every stored Secret under a new per-instance key and adds new database tables. Upstream cannot read the database afterwards, so going back means restoring that backup. Both upgrade paths are described in [Upgrading from 0.2.7 or earlier](#upgrading-from-027-or-earlier).
+- **Back up the new keyfile.** Losing it loses every stored Secret.
+- **Mint new machine access tokens.** Every token from the upstream installation is revoked during the move.
+- **Remove `LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT=true`** if you set it. LightBWS will not start with it.
 - **Machine accounts no longer take user or group grants.** Upstream stored these grants but never used them: only administrators could ever manage a machine account. The **Manage access** dialog for a machine account now offers projects only, `PUT /api/v1/machines/{id}/access` refuses a request that grants users or groups, and the SDK route `PUT /api/service-accounts/{id}/access-policies/people` refuses any grant. Grants saved by older versions stay in the database and in archives, so old archives still import, but they have no effect. Scripts that send these grants must stop sending them.
 - **Passwords need at least 12 characters** when they are created or changed. Existing passwords keep working.
+
+### Pull requests
+
+Each change was merged into this fork as its own pull request:
+
+| Pull request | Change |
+| --- | --- |
+| [#3](https://github.com/ben-kenney/lightbws/pull/3) | Per-instance organization key, with upgrade paths for existing data |
+| [#5](https://github.com/ben-kenney/lightbws/pull/5) | Refused sign-ins logged for fail2ban |
+| [#6](https://github.com/ben-kenney/lightbws/pull/6) | Secret version history |
+| [#7](https://github.com/ben-kenney/lightbws/pull/7) | Two-factor sign-in with authenticator apps and recovery codes |
+| [#8](https://github.com/ben-kenney/lightbws/pull/8) | Passkeys |
+| [#9](https://github.com/ben-kenney/lightbws/pull/9) | Container image published to GHCR |
+| [#13](https://github.com/ben-kenney/lightbws/pull/13) | Upstream 0.2.7 merged in |
+| [#14](https://github.com/ben-kenney/lightbws/pull/14) | Phone layouts |
+| [#15](https://github.com/ben-kenney/lightbws/pull/15) | **Date created** column for machine access tokens |
+| [#16](https://github.com/ben-kenney/lightbws/pull/16) | Security fixes: SDK access policy and trash edits, sign-in timing and rate limits, backup address filter, Secrets list values and bulk-read audit, version visibility, key wiping, 12-character passwords |
+| [#17](https://github.com/ben-kenney/lightbws/pull/17) | **Breaking:** machine account user and group grants removed; session cleanup, sign-out cookies, S3 signing, audit write failures, images published only after CI |
 
 ## Secrets Manager is not a password manager
 
@@ -93,7 +136,7 @@ docker run --name lightbws --restart unless-stopped \
   -v lightbws-keys:/keys \
   -e LIGHTBWS_ADMIN_USERNAME=admin \
   -e LIGHTBWS_ADMIN_PASSWORD='replace-with-a-long-password' \
-  ghcr.io/ca-x/lightbws:latest
+  ghcr.io/ben-kenney/lightbws:main
 ```
 
 Open `http://127.0.0.1:8080`. The documented Docker defaults bind only to loopback. For remote access, keep LightBWS behind an HTTPS reverse proxy and set `LIGHTBWS_COOKIE_SECURE=true`. Do not publish its HTTP port directly to an untrusted network.
@@ -109,7 +152,7 @@ docker compose logs -f lightbws
 
 Compose refuses to start while `LIGHTBWS_ADMIN_PASSWORD` is empty, so the public template cannot become the installed administrator password. The named volume `lightbws-data` persists the SQLite database and generated `master.key` across container upgrades. The separate volume `lightbws-keys` holds the organization keyfile; see [Organization key](#organization-key).
 
-Images are published to both `ghcr.io/ca-x/lightbws` and `docker.io/czyt/lightbws`. To use Docker Hub with Compose, set `LIGHTBWS_IMAGE=docker.io/czyt/lightbws:latest` in `.env`.
+The Compose file defaults to upstream's image, `ghcr.io/ca-x/lightbws:latest`, which does not contain this fork's changes. To run this fork with Compose, set `LIGHTBWS_IMAGE=ghcr.io/ben-kenney/lightbws:main` in `.env`. Upstream images are published to both `ghcr.io/ca-x/lightbws` and `docker.io/czyt/lightbws`.
 
 To upgrade to the newest published image:
 
@@ -118,7 +161,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Set `LIGHTBWS_IMAGE=ghcr.io/ca-x/lightbws:0.2.7` in `.env` when a deployment must remain pinned to a specific release. Running `docker compose down` keeps the data volume; `docker compose down -v` permanently deletes it.
+To pin this fork to one build, set `LIGHTBWS_IMAGE=ghcr.io/ben-kenney/lightbws:sha-<short commit>` in `.env` (upstream releases are pinned with tags such as `ghcr.io/ca-x/lightbws:0.2.7`). Running `docker compose down` keeps the data volume; `docker compose down -v` permanently deletes it.
 
 ### Release binary
 

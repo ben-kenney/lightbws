@@ -6,30 +6,73 @@ LightBWS 是一个可持久化、自托管的 Bitwarden Secrets Manager server�
 
 [English](README.md)
 
-## 本分支的改动
+## 本分支与上游的区别
 
-本仓库是 [ca-x/lightbws](https://github.com/ca-x/lightbws) 的分支，在上游 0.2.7 的基础上增加了以下改动。每项改动都以单独的拉取请求合并，详细说明见下方链接的章节。
+本仓库是 [ca-x/lightbws](https://github.com/ca-x/lightbws) 的分支，包含上游 0.2.7 的全部内容以及以下改动。本分支没有自己的发布版本或版本标签，**上游的镜像和发布二进制不包含这里的任何改动**。要运行本分支，请使用镜像 `ghcr.io/ben-kenney/lightbws:main`，或从源码构建。
 
-| 改动 | 拉取请求 |
+### 一览
+
+| 方面 | 上游 0.2.7 | 本分支 |
+| --- | --- | --- |
+| 已存储的密钥和项目名称的加密 | 使用由仓库中公开常量派生的同一个密钥，所有安装都相同，因此任何人拿到数据库副本都能解密 | 每个安装使用自己的随机密钥，保存在数据目录之外的密钥文件中。见[组织密钥](#组织密钥)。 |
+| Web 登录 | 仅密码 | 密码，外加可选的身份验证器应用验证码（含恢复码）或通行密钥。见[两步验证登录](#两步验证登录)和[通行密钥](#通行密钥)。 |
+| 密码最小长度 | 无 | 新建和修改的密码至少 12 个字符 |
+| 登录失败 | 不记录客户端地址 | 以 fail2ban 可读取的格式记录客户端地址，按地址限速，且未知用户与真实用户耗时相同。见 [fail2ban](docs/fail2ban.md)。 |
+| 密钥历史 | 只保留当前值 | 保留旧版本（默认 20 个），可以恢复。见[密钥版本历史](#密钥版本历史)。 |
+| 机器账户访问 | 可以授予用户和用户组访问权限，但这些授权从未生效 | 只能授予项目，用户和用户组授权会被拒绝 |
+| Web 界面的密钥列表 | 随列表加载所有值 | 只加载键名。显示、复制或编辑值时只读取该密钥，并写入审计 |
+| SDK 客户端 | 可以修改访问策略、编辑回收站中的密钥 | 两者都不能。`bws secret list` 等批量读取会写入审计 |
+| 备份目标 | 只允许公网地址，但 IPv6 检查有漏洞 | 补上 IPv6 漏洞。设置 `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS=true` 可允许私有网络 |
+| 固定凭据测试账户（`LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT`） | 可用，默认关闭 | 已移除。设为 `true` 时 LightBWS 拒绝启动 |
+| 手机 | 表格和对话框在小屏幕上难以使用 | 表格、对话框和搜索适配小屏幕。见[移动端](#移动端)。 |
+| 机器访问令牌 | 不显示创建时间 | 增加 **创建日期** 列 |
+| 容器镜像 | `ghcr.io/ca-x/lightbws`、`docker.io/czyt/lightbws` | `ghcr.io/ben-kenney/lightbws`（`:main` 和 `:sha-<提交>`），只有 CI 通过后才发布 |
+| Docker 卷 | `/data` | `/data` 和 `/keys`（密钥文件）。两者都要备份。 |
+
+较小的修复：过期会话每小时删除一次；退出登录的 Cookie 属性与登录时一致；S3 上传按实际发送的路径签名；审计写入失败不再让已完成的修改返回错误；密钥材料不再需要时会从内存中清除。
+
+### 新增设置
+
+| 变量 | 用途 |
 | --- | --- |
-| 每个实例使用自己的组织密钥，不再使用公开的旧版共享密钥，并为已有数据提供升级路径。见[组织密钥](#组织密钥)。 | [#3](https://github.com/ben-kenney/lightbws/pull/3) |
-| 每次被拒绝的 Web 或 SDK 登录都会连同客户端地址写入日志，供 fail2ban 使用。见 [fail2ban](docs/fail2ban.md)。 | [#5](https://github.com/ben-kenney/lightbws/pull/5) |
-| 每个密钥的版本历史，可以恢复旧版本。见[密钥版本历史](#密钥版本历史)。 | [#6](https://github.com/ben-kenney/lightbws/pull/6) |
-| 可选的两步验证登录，支持身份验证器应用和恢复码。见[两步验证登录](#两步验证登录)。 | [#7](https://github.com/ben-kenney/lightbws/pull/7) |
-| 通行密钥，可作为第二步验证，也可单独登录。见[通行密钥](#通行密钥)。 | [#8](https://github.com/ben-kenney/lightbws/pull/8) |
-| 从 `main` 和版本标签发布容器镜像到 GHCR。见[发布](#发布)。 | [#9](https://github.com/ben-kenney/lightbws/pull/9) |
-| 合并上游 0.2.7。 | [#13](https://github.com/ben-kenney/lightbws/pull/13) |
-| 表格、对话框和搜索在手机上可用。见[移动端](#移动端)。 | [#14](https://github.com/ben-kenney/lightbws/pull/14) |
-| 机器账户访问令牌增加 **创建日期** 列。 | [#15](https://github.com/ben-kenney/lightbws/pull/15) |
-| 安全修复：SDK 客户端不能再修改访问策略或编辑回收站中的密钥；未知用户登录与已知用户耗时相同，并按地址限速；备份地址过滤补上 IPv6 漏洞，并可按需允许私有网络目标；密钥列表不再包含值，批量读取会写入审计；旧版本只对在其所属项目中有读取权限的人显示；密钥材料在内存中会被清除；密码至少需要 12 个字符。 | [#16](https://github.com/ben-kenney/lightbws/pull/16) |
-| **不兼容变更：** 移除机器账户上的用户和用户组授权（此前会保存但从未生效）；过期会话每小时清理一次，退出登录的 Cookie 属性与登录时一致；S3 请求签名正确编码路径；审计写入失败不再让已完成的修改返回错误；只有 CI 通过后才发布镜像。见[从上游升级](#从上游升级)。 | [#17](https://github.com/ben-kenney/lightbws/pull/17) |
+| `LIGHTBWS_ORGANIZATION_KEY_FILE` | 组织密钥文件的位置。在 Docker 之外必须设置；镜像使用 `/keys/organization.key`。 |
+| `LIGHTBWS_PUBLIC_URL` | 用户在浏览器中打开的地址。设置后启用通行密钥。 |
+| `LIGHTBWS_RESET_2FA_FOR` | 启动时移除某个用户的第二步验证，用于被锁在外面的管理员。 |
+| `LIGHTBWS_SECRET_HISTORY_LIMIT` | 每个密钥保留的旧版本数量（默认 `20`）。 |
+| `LIGHTBWS_IP_HEADER` | 反向代理后携带客户端地址的请求头，例如 `X-Real-IP`。 |
+| `LIGHTBWS_LOG_FILE` | 日志的纯文本副本，例如供 fail2ban 使用。 |
+| `LIGHTBWS_ALLOW_PRIVATE_BACKUP_TARGETS` | 允许私有网络中的备份端点。 |
+
+除 Docker 之外的密钥文件路径外，其余都是可选的。完整说明见[配置](#配置)。
 
 ### 从上游升级
 
-除[从 0.2.7 及更早版本升级](#从-027-及更早版本升级)中的步骤外，大多数改动无需额外操作。以下两点与上游行为不同：
+把上游安装迁移到本分支是单向的。切换前请先阅读：
 
+- **先备份数据卷。** 首次启动时，本分支会把所有已存储的密钥改用新的实例密钥加密，并新增数据库表。之后上游无法读取该数据库，回退只能恢复这份备份。两种升级方式见[从 0.2.7 及更早版本升级](#从-027-及更早版本升级)。
+- **备份新的密钥文件。** 丢失它就会丢失所有已存储的密钥。
+- **重新创建机器访问令牌。** 迁移时上游安装的所有令牌都会被吊销。
+- **如果设置了 `LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT=true`，请删除它。** 否则 LightBWS 不会启动。
 - **机器账户不再接受用户或用户组授权。** 上游会保存这些授权，但从未使用：机器账户始终只能由管理员管理。机器账户的 **管理访问权限** 对话框现在只提供项目，`PUT /api/v1/machines/{id}/access` 会拒绝授予用户或用户组的请求，SDK 路由 `PUT /api/service-accounts/{id}/access-policies/people` 会拒绝任何授权。旧版本保存的授权仍保留在数据库和归档中，因此旧归档仍可导入，但不会产生任何效果。发送这类授权的脚本需要停止发送。
 - **创建或修改密码时，密码至少需要 12 个字符。** 已有密码仍可继续使用。
+
+### 拉取请求
+
+每项改动都以单独的拉取请求合并到本分支：
+
+| 拉取请求 | 改动 |
+| --- | --- |
+| [#3](https://github.com/ben-kenney/lightbws/pull/3) | 每个实例使用自己的组织密钥，并为已有数据提供升级路径 |
+| [#5](https://github.com/ben-kenney/lightbws/pull/5) | 被拒绝的登录写入日志，供 fail2ban 使用 |
+| [#6](https://github.com/ben-kenney/lightbws/pull/6) | 密钥版本历史 |
+| [#7](https://github.com/ben-kenney/lightbws/pull/7) | 使用身份验证器应用和恢复码的两步验证登录 |
+| [#8](https://github.com/ben-kenney/lightbws/pull/8) | 通行密钥 |
+| [#9](https://github.com/ben-kenney/lightbws/pull/9) | 发布容器镜像到 GHCR |
+| [#13](https://github.com/ben-kenney/lightbws/pull/13) | 合并上游 0.2.7 |
+| [#14](https://github.com/ben-kenney/lightbws/pull/14) | 手机布局 |
+| [#15](https://github.com/ben-kenney/lightbws/pull/15) | 机器访问令牌的 **创建日期** 列 |
+| [#16](https://github.com/ben-kenney/lightbws/pull/16) | 安全修复：SDK 访问策略和回收站编辑、登录耗时与限速、备份地址过滤、密钥列表的值与批量读取审计、旧版本可见性、清除密钥材料、12 字符密码 |
+| [#17](https://github.com/ben-kenney/lightbws/pull/17) | **不兼容变更：** 移除机器账户的用户和用户组授权；会话清理、退出登录 Cookie、S3 签名、审计写入失败、只有 CI 通过后才发布镜像 |
 
 ## Secrets Manager 不是密码管理器
 
@@ -93,7 +136,7 @@ docker run --name lightbws --restart unless-stopped \
   -v lightbws-keys:/keys \
   -e LIGHTBWS_ADMIN_USERNAME=admin \
   -e LIGHTBWS_ADMIN_PASSWORD='replace-with-a-long-password' \
-  ghcr.io/ca-x/lightbws:latest
+  ghcr.io/ben-kenney/lightbws:main
 ```
 
 打开 `http://127.0.0.1:8080`。文档中的 Docker 默认配置只监听本机回环地址。远程访问时，请通过 HTTPS 反向代理访问 LightBWS，并设置 `LIGHTBWS_COOKIE_SECURE=true`。不要把 HTTP 端口直接暴露到不可信网络。
@@ -109,7 +152,7 @@ docker compose logs -f lightbws
 
 如果 `LIGHTBWS_ADMIN_PASSWORD` 为空，Compose 会拒绝启动，因此公开模板不会被用作已安装实例的管理员密码。命名卷 `lightbws-data` 会在容器升级后继续保留 SQLite 数据库和生成的 `master.key`。独立的命名卷 `lightbws-keys` 保存组织密钥文件，详见[组织密钥](#组织密钥)。
 
-镜像会同时发布到 `ghcr.io/ca-x/lightbws` 和 `docker.io/czyt/lightbws`。如需通过 Docker Hub 拉取，可在 `.env` 中设置 `LIGHTBWS_IMAGE=docker.io/czyt/lightbws:latest`。
+Compose 文件默认使用上游镜像 `ghcr.io/ca-x/lightbws:latest`，其中不包含本分支的改动。要用 Compose 运行本分支，请在 `.env` 中设置 `LIGHTBWS_IMAGE=ghcr.io/ben-kenney/lightbws:main`。上游镜像会同时发布到 `ghcr.io/ca-x/lightbws` 和 `docker.io/czyt/lightbws`。
 
 更新到最新发布镜像：
 
@@ -118,7 +161,7 @@ docker compose pull
 docker compose up -d
 ```
 
-如果部署需要固定版本，可在 `.env` 中设置 `LIGHTBWS_IMAGE=ghcr.io/ca-x/lightbws:0.2.7`。执行 `docker compose down` 会保留数据卷，执行 `docker compose down -v` 会永久删除数据卷。
+如需固定到本分支的某次构建，可在 `.env` 中设置 `LIGHTBWS_IMAGE=ghcr.io/ben-kenney/lightbws:sha-<短提交号>`（上游发布版本使用 `ghcr.io/ca-x/lightbws:0.2.7` 这类标签固定）。执行 `docker compose down` 会保留数据卷，执行 `docker compose down -v` 会永久删除数据卷。
 
 ### 发布二进制
 
