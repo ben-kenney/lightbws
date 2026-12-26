@@ -1622,7 +1622,10 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
   }
   async function fetchValue(item: Secret) {
     try {
-      return (await api.secret(item.id)).value
+      const secret = await api.secret(item.id)
+      // Reading the value counts as an access, so the list shows it without a reload.
+      setItems((current) => current.map((entry) => (entry.id === secret.id ? { ...entry, lastAccessedAt: secret.lastAccessedAt } : entry)))
+      return secret.value
     } catch (error) {
       notify(apiErrorText(error, t), true)
       return undefined
@@ -1681,6 +1684,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                   <th>{t("project")}</th>
                   <th>{t("permission")}</th>
                   <th>{t("lastUpdated")}</th>
+                  <th>{t("lastAccessed")}</th>
                   <th className="action-column">{t("actions")}</th>
                 </tr>
               </thead>
@@ -1712,6 +1716,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                         <StatusPill value={item.permissions.write ? "readWrite" : "readOnly"} />
                       </td>
                       <td>{formatDate(item.updatedAt)}</td>
+                      <td>{item.lastAccessedAt ? formatDate(item.lastAccessedAt) : t("never")}</td>
                       <td>
                         <RowActions>
                           {item.hasValue && (

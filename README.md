@@ -26,6 +26,7 @@ This is a fork of [ca-x/lightbws](https://github.com/ca-x/lightbws). It contains
 | Fixed-credential test account (`LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT`) | Available, off by default | Removed. LightBWS refuses to start while it is `true`. |
 | Phones | Tables and dialogs are hard to use on small screens | Tables, dialogs and search adapt to small screens. See [Mobile](#mobile). |
 | Machine access tokens | No creation date shown | A **Date created** column |
+| Secret last access | Not tracked | A **Last accessed** column in the Secrets list, updated when a value is read in the Web UI or by a machine account, including bulk reads such as `bws secret list` and sync |
 | Container image | `ghcr.io/ca-x/lightbws`, `docker.io/czyt/lightbws` | `ghcr.io/ben-kenney/lightbws` (`:main` and `:sha-<commit>`), published only after CI passes |
 | Docker volumes | `/data` | `/data` and `/keys` (the keyfile). Back up both. |
 

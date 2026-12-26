@@ -70,6 +70,7 @@ async fn schema_contains_every_record_table_and_supporting_structure() {
             "project_user_grants",
             "projects",
             "sdk_sync_state",
+            "secret_access",
             "secret_group_grants",
             "secret_machine_grants",
             "secret_user_grants",

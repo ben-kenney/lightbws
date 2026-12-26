@@ -12,7 +12,47 @@ impl MigratorTrait for Migrator {
             Box::new(SecretVersionsMigration),
             Box::new(TwoFactorMigration),
             Box::new(PasskeysMigration),
+            Box::new(SecretAccessMigration),
         ]
+    }
+}
+
+/// When each secret's value was last read, kept apart from `secrets` so that recording a read
+/// does not change the secret's revision and make SDK clients think it changed.
+struct SecretAccessMigration;
+
+impl MigrationName for SecretAccessMigration {
+    fn name(&self) -> &str {
+        "m20261226_000007_secret_access"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for SecretAccessMigration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared(
+                r#"
+                CREATE TABLE secret_access (
+                    secret_id TEXT PRIMARY KEY NOT NULL,
+                    last_accessed_at INTEGER NOT NULL,
+                    CHECK(length(secret_id) = 36),
+                    CHECK(last_accessed_at >= 0),
+                    CONSTRAINT fk_secret_access_secret FOREIGN KEY(secret_id) REFERENCES secrets(id) ON DELETE CASCADE
+                );
+                "#,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared("DROP TABLE IF EXISTS secret_access;")
+            .await?;
+        Ok(())
     }
 }
 

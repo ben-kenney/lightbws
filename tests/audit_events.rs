@@ -166,6 +166,7 @@ async fn the_secret_list_carries_no_values_and_single_reads_are_audited() {
     assert_eq!(body[0]["key"], "DATABASE_URL");
     assert_eq!(body[0]["value"], Value::Null);
     assert_eq!(body[0]["hasValue"], true);
+    assert_eq!(body[0]["lastAccessedAt"], Value::Null);
     assert_eq!(fixture.count("secret.read").await, 0);
 
     let single = fixture
@@ -180,7 +181,14 @@ async fn the_secret_list_carries_no_values_and_single_reads_are_audited() {
     let single = response_json(single).await;
     assert_eq!(single["value"], "very-secret-value");
     assert_eq!(single["hasValue"], true);
+    assert!(single["lastAccessedAt"].as_i64().is_some());
     assert_eq!(fixture.count("secret.read").await, 1);
+
+    let list = fixture
+        .call(Method::GET, "/api/v1/secrets", None, &session)
+        .await;
+    let body = response_json(list).await;
+    assert_eq!(body[0]["lastAccessedAt"], single["lastAccessedAt"]);
 }
 
 #[tokio::test]
@@ -237,6 +245,31 @@ async fn sdk_bulk_reads_are_audited_once_per_request() {
     .await;
     assert_eq!(by_ids["data"].as_array().unwrap().len(), 2);
     assert_eq!(fixture.count("secret.read.bulk").await, 1);
+    assert_eq!(
+        scalar(
+            &fixture.db,
+            "SELECT COUNT(*) AS value FROM secret_access WHERE last_accessed_at > 0",
+        )
+        .await,
+        2
+    );
+    // Make the first read look old and the second look newer than now, so the sync below must
+    // move the first forward and leave the second alone.
+    let revision_before = scalar(
+        &fixture.db,
+        "SELECT MAX(revision_nanos) AS value FROM secrets",
+    )
+    .await;
+    fixture
+        .db
+        .connection()
+        .execute_unprepared(&format!(
+            "UPDATE secret_access SET last_accessed_at = CASE secret_id \
+             WHEN '{}' THEN 1 ELSE 4102444800 END",
+            ids[0]
+        ))
+        .await
+        .expect("age access times");
 
     let synced = sdk_json(
         &fixture,
@@ -248,6 +281,37 @@ async fn sdk_bulk_reads_are_audited_once_per_request() {
     .await;
     assert_eq!(synced["secrets"]["data"].as_array().unwrap().len(), 2);
     assert_eq!(fixture.count("secret.read.bulk").await, 2);
+    assert!(
+        scalar(
+            &fixture.db,
+            &format!(
+                "SELECT last_accessed_at AS value FROM secret_access WHERE secret_id = '{}'",
+                ids[0]
+            ),
+        )
+        .await
+            > 1
+    );
+    assert_eq!(
+        scalar(
+            &fixture.db,
+            &format!(
+                "SELECT last_accessed_at AS value FROM secret_access WHERE secret_id = '{}'",
+                ids[1]
+            ),
+        )
+        .await,
+        4102444800
+    );
+    // Recording reads must not look like a change to SDK clients.
+    assert_eq!(
+        scalar(
+            &fixture.db,
+            "SELECT MAX(revision_nanos) AS value FROM secrets",
+        )
+        .await,
+        revision_before
+    );
     assert_eq!(
         scalar(
             &fixture.db,

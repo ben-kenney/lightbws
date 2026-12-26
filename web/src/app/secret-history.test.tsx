@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   clearSecretHistory: vi.fn(),
   projects: vi.fn(),
   restoreSecretVersion: vi.fn(),
+  secret: vi.fn(),
   secretVersion: vi.fn(),
   secretVersions: vi.fn(),
   secrets: vi.fn(),
@@ -104,6 +105,24 @@ describe("secret version history", () => {
     const headers = Array.from(key.closest("table")!.tHead!.rows[0].cells, (cell) => cell.textContent)
     expect(cells.map((cell) => cell.dataset.label)).toEqual(headers)
     expect(cells[1].dataset.label).toBe("Value")
+  })
+
+  it("shows when each secret was last accessed and updates it when the value is revealed", async () => {
+    const accessedAt = Date.UTC(2026, 11, 26, 18, 0) / 1000
+    const formatted = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(accessedAt * 1000))
+    mocks.secret.mockResolvedValue({ ...secret, lastAccessedAt: accessedAt })
+    history.replaceState(null, "", "/#secrets")
+    render(
+      <Providers>
+        <App />
+      </Providers>,
+    )
+    const row = (await screen.findByText("DATABASE_URL")).closest("tr")!
+    const cell = () => within(row).getByText((_, element) => element instanceof HTMLTableCellElement && element.dataset.label === "Last accessed")
+    expect(cell()).toHaveTextContent("Never")
+    await userEvent.click(within(row).getByRole("button", { name: "Reveal value" }))
+    await waitFor(() => expect(cell()).toHaveTextContent(formatted))
+    expect(mocks.secret).toHaveBeenCalledWith("secret-1")
   })
 
   it("lists versions without values, reveals one on request and restores after confirmation", async () => {
