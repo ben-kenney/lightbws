@@ -265,7 +265,8 @@ async fn get_secret(
     let mut view = WebSecret::from_model(model, state.db.organization_key())?;
     view.permissions = permissions;
     record_user_event(&state, session.user_id, "secret.read", "secret", id).await?;
-    view.last_accessed_at = Some(repository.record_access(&[id]).await?);
+    // Only machine-account reads count as an access, so this keeps the stored time.
+    view.last_accessed_at = repository.last_accessed_one(id).await?;
     Ok(Json(view))
 }
 

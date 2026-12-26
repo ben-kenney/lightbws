@@ -37,7 +37,7 @@ pub struct WebSecret {
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// When the value was last read in the web UI or by a machine account, singly or in bulk.
+    /// When a machine account last read the value, singly or in bulk. Web UI reads don't count.
     pub last_accessed_at: Option<i64>,
     pub permissions: Permission,
 }
@@ -88,7 +88,7 @@ impl SecretRepository {
             .ok_or(AppError::NotFound)
     }
 
-    /// Records that the values of these secrets were just read. Times only move forward, so a
+    /// Records that a machine account just read the values of these secrets. Times only move forward, so a
     /// slow request that finishes late cannot move a secret's last access back. Returns the time
     /// recorded.
     pub async fn record_access(&self, ids: &[Uuid]) -> Result<i64, AppError> {
@@ -113,6 +113,22 @@ impl SecretRepository {
                 .await?;
         }
         Ok(timestamp)
+    }
+
+    /// The last access time of one secret, if it has been read.
+    pub async fn last_accessed_one(&self, id: Uuid) -> Result<Option<i64>, AppError> {
+        let row = self
+            .db
+            .connection()
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT last_accessed_at FROM secret_access WHERE secret_id = ?",
+                [id.to_string().into()],
+            ))
+            .await?;
+        Ok(row
+            .map(|row| row.try_get::<i64>("", "last_accessed_at"))
+            .transpose()?)
     }
 
     /// The last access time of every secret that has been read, keyed by secret id.

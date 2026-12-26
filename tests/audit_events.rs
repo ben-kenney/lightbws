@@ -181,14 +181,13 @@ async fn the_secret_list_carries_no_values_and_single_reads_are_audited() {
     let single = response_json(single).await;
     assert_eq!(single["value"], "very-secret-value");
     assert_eq!(single["hasValue"], true);
-    assert!(single["lastAccessedAt"].as_i64().is_some());
+    // Only machine-account reads count as an access.
+    assert_eq!(single["lastAccessedAt"], Value::Null);
     assert_eq!(fixture.count("secret.read").await, 1);
-
-    let list = fixture
-        .call(Method::GET, "/api/v1/secrets", None, &session)
-        .await;
-    let body = response_json(list).await;
-    assert_eq!(body[0]["lastAccessedAt"], single["lastAccessedAt"]);
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM secret_access").await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -234,6 +233,20 @@ async fn sdk_bulk_reads_are_audited_once_per_request() {
         .await;
         ids.push(secret["id"].as_str().unwrap().to_owned());
     }
+
+    let single = sdk_json(
+        &fixture,
+        Method::GET,
+        &format!("/api/secrets/{}", ids[0]),
+        None,
+        &bearer,
+    )
+    .await;
+    assert_eq!(single["key"], "2.first");
+    assert_eq!(
+        scalar(&fixture.db, "SELECT COUNT(*) AS value FROM secret_access").await,
+        1
+    );
 
     let by_ids = sdk_json(
         &fixture,
@@ -303,6 +316,19 @@ async fn sdk_bulk_reads_are_audited_once_per_request() {
         .await,
         4102444800
     );
+    // The web list shows the machine-read times.
+    let session = fixture.login().await;
+    let list = fixture
+        .call(Method::GET, "/api/v1/secrets", None, &session)
+        .await;
+    let list = response_json(list).await;
+    let shown = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|secret| secret["id"] == ids[1].as_str())
+        .unwrap();
+    assert_eq!(shown["lastAccessedAt"], 4102444800_i64);
     // Recording reads must not look like a change to SDK clients.
     assert_eq!(
         scalar(

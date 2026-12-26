@@ -1622,10 +1622,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
   }
   async function fetchValue(item: Secret) {
     try {
-      const secret = await api.secret(item.id)
-      // Reading the value counts as an access, so the list shows it without a reload.
-      setItems((current) => current.map((entry) => (entry.id === secret.id ? { ...entry, lastAccessedAt: secret.lastAccessedAt } : entry)))
-      return secret.value
+      return (await api.secret(item.id)).value
     } catch (error) {
       notify(apiErrorText(error, t), true)
       return undefined
