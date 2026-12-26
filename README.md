@@ -74,6 +74,7 @@ Each change was merged into this fork as its own pull request:
 | [#15](https://github.com/ben-kenney/lightbws/pull/15) | **Date created** column for machine access tokens |
 | [#16](https://github.com/ben-kenney/lightbws/pull/16) | Security fixes: SDK access policy and trash edits, sign-in timing and rate limits, backup address filter, Secrets list values and bulk-read audit, version visibility, key wiping, 12-character passwords |
 | [#17](https://github.com/ben-kenney/lightbws/pull/17) | **Breaking:** machine account user and group grants removed; session cleanup, sign-out cookies, S3 signing, audit write failures, images published only after CI |
+| [#20](https://github.com/ben-kenney/lightbws/pull/20) | **Last accessed** column in the Secrets list |
 
 ## Secrets Manager is not a password manager
 

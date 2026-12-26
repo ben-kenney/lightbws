@@ -74,6 +74,7 @@ LightBWS 是一个可持久化、自托管的 Bitwarden Secrets Manager server�
 | [#15](https://github.com/ben-kenney/lightbws/pull/15) | 机器访问令牌的 **创建日期** 列 |
 | [#16](https://github.com/ben-kenney/lightbws/pull/16) | 安全修复：SDK 访问策略和回收站编辑、登录耗时与限速、备份地址过滤、密钥列表的值与批量读取审计、旧版本可见性、清除密钥材料、12 字符密码 |
 | [#17](https://github.com/ben-kenney/lightbws/pull/17) | **不兼容变更：** 移除机器账户的用户和用户组授权；会话清理、退出登录 Cookie、S3 签名、审计写入失败、只有 CI 通过后才发布镜像 |
+| [#20](https://github.com/ben-kenney/lightbws/pull/20) | 密钥列表的 **最后访问** 列 |
 
 ## Secrets Manager 不是密码管理器
 
