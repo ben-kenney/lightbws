@@ -4,7 +4,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Statement, TransactionTrait,
+    Order, PaginatorTrait, QueryFilter, QueryOrder, Statement, TransactionTrait, sea_query::Expr,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -92,7 +92,9 @@ impl PasskeyRepository {
         Ok(user_passkey::Entity::find()
             .filter(user_passkey::Column::UserId.eq(user_id.to_string()))
             .order_by_asc(user_passkey::Column::CreatedAt)
-            .order_by_asc(user_passkey::Column::Id)
+            // `created_at` has one-second resolution and ids are random, so passkeys added in
+            // the same second fall back to insertion order.
+            .order_by(Expr::cust("rowid"), Order::Asc)
             .all(self.db.connection())
             .await?)
     }
