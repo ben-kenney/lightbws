@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   clearSecretHistory: vi.fn(),
   projects: vi.fn(),
   restoreSecretVersion: vi.fn(),
+  secret: vi.fn(),
   secretVersion: vi.fn(),
   secretVersions: vi.fn(),
   secrets: vi.fn(),
@@ -104,6 +105,27 @@ describe("secret version history", () => {
     const headers = Array.from(key.closest("table")!.tHead!.rows[0].cells, (cell) => cell.textContent)
     expect(cells.map((cell) => cell.dataset.label)).toEqual(headers)
     expect(cells[1].dataset.label).toBe("Value")
+  })
+
+  it("shows when a machine account last read each secret, and a web reveal does not change it", async () => {
+    const accessedAt = Date.UTC(2026, 11, 26, 18, 0) / 1000
+    const formatted = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(accessedAt * 1000))
+    mocks.secrets.mockResolvedValue([{ ...secret, lastAccessedAt: accessedAt }, { ...secret, id: "secret-2", key: "API_TOKEN", lastAccessedAt: null }])
+    mocks.secret.mockResolvedValue({ ...secret, id: "secret-2", key: "API_TOKEN", lastAccessedAt: null })
+    history.replaceState(null, "", "/#secrets")
+    render(
+      <Providers>
+        <App />
+      </Providers>,
+    )
+    const cell = (row: HTMLElement) => within(row).getByText((_, element) => element instanceof HTMLTableCellElement && element.dataset.label === "Last accessed")
+    const read = (await screen.findByText("DATABASE_URL")).closest("tr")!
+    const unread = screen.getByText("API_TOKEN").closest("tr")!
+    expect(cell(read)).toHaveTextContent(formatted)
+    expect(cell(unread)).toHaveTextContent("Never")
+    await userEvent.click(within(unread).getByRole("button", { name: "Reveal value" }))
+    await waitFor(() => expect(mocks.secret).toHaveBeenCalledWith("secret-2"))
+    expect(cell(unread)).toHaveTextContent("Never")
   })
 
   it("lists versions without values, reveals one on request and restores after confirmation", async () => {

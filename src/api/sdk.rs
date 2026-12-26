@@ -427,7 +427,8 @@ async fn get_secret(
     Path(id): Path<Uuid>,
     auth: SdkAuth,
 ) -> Result<Json<SdkSecret>, AppError> {
-    let model = SecretRepository::new(state.db.clone()).get(id).await?;
+    let repository = SecretRepository::new(state.db.clone());
+    let model = repository.get(id).await?;
     if model.deleted_at.is_some() {
         return Err(AppError::NotFound);
     }
@@ -444,6 +445,7 @@ async fn get_secret(
         "allowed",
     )
     .await?;
+    repository.record_access(&[id]).await?;
     Ok(Json(SdkSecret::try_from(model)?))
 }
 
@@ -571,7 +573,7 @@ async fn get_secrets_by_ids(
             data.push(SdkSecret::try_from(model)?);
         }
     }
-    record_bulk_read(&state, &auth, data.len()).await?;
+    record_bulk_read(&state, &auth, &data).await?;
     Ok(Json(DataResponse { data }))
 }
 
@@ -646,7 +648,7 @@ async fn sync_secrets(
                 data.push(SdkSecret::try_from(model)?);
             }
         }
-        record_bulk_read(&state, &auth, data.len()).await?;
+        record_bulk_read(&state, &auth, &data).await?;
         Some(DataResponse { data })
     } else {
         None
@@ -675,9 +677,13 @@ pub async fn help() -> Json<Value> {
 }
 
 /// One audit event per bulk read, instead of one per secret, recorded before any value is
-/// returned. Empty reads are not recorded.
-async fn record_bulk_read(state: &AppState, auth: &SdkAuth, count: usize) -> Result<(), AppError> {
-    if count == 0 {
+/// returned, and the last access time of every secret read. Empty reads are not recorded.
+async fn record_bulk_read(
+    state: &AppState,
+    auth: &SdkAuth,
+    secrets: &[SdkSecret],
+) -> Result<(), AppError> {
+    if secrets.is_empty() {
         return Ok(());
     }
     AuditRepository::new(state.db.clone())
@@ -688,7 +694,12 @@ async fn record_bulk_read(state: &AppState, auth: &SdkAuth, count: usize) -> Res
             crate::api::organization_id(),
             "allowed",
         )
-        .await
+        .await?;
+    let ids = secrets.iter().map(|secret| secret.id).collect::<Vec<_>>();
+    SecretRepository::new(state.db.clone())
+        .record_access(&ids)
+        .await?;
+    Ok(())
 }
 
 async fn record_machine_event(

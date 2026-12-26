@@ -1681,6 +1681,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                   <th>{t("project")}</th>
                   <th>{t("permission")}</th>
                   <th>{t("lastUpdated")}</th>
+                  <th>{t("lastAccessed")}</th>
                   <th className="action-column">{t("actions")}</th>
                 </tr>
               </thead>
@@ -1712,6 +1713,7 @@ function SecretsPage({ isAdmin, notify, projectScope, onScopeChange, onCreate, r
                         <StatusPill value={item.permissions.write ? "readWrite" : "readOnly"} />
                       </td>
                       <td>{formatDate(item.updatedAt)}</td>
+                      <td>{item.lastAccessedAt ? formatDate(item.lastAccessedAt) : t("never")}</td>
                       <td>
                         <RowActions>
                           {item.hasValue && (

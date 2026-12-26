@@ -26,6 +26,7 @@ This is a fork of [ca-x/lightbws](https://github.com/ca-x/lightbws). It contains
 | Fixed-credential test account (`LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT`) | Available, off by default | Removed. LightBWS refuses to start while it is `true`. |
 | Phones | Tables and dialogs are hard to use on small screens | Tables, dialogs and search adapt to small screens. See [Mobile](#mobile). |
 | Machine access tokens | No creation date shown | A **Date created** column |
+| Secret last access | Not tracked | A **Last accessed** column in the Secrets list, updated when a machine account reads a value, including bulk reads such as `bws secret list` and sync. Reads in the Web UI don't count. |
 | Container image | `ghcr.io/ca-x/lightbws`, `docker.io/czyt/lightbws` | `ghcr.io/ben-kenney/lightbws` (`:main` and `:sha-<commit>`), published only after CI passes |
 | Docker volumes | `/data` | `/data` and `/keys` (the keyfile). Back up both. |
 
@@ -73,6 +74,7 @@ Each change was merged into this fork as its own pull request:
 | [#15](https://github.com/ben-kenney/lightbws/pull/15) | **Date created** column for machine access tokens |
 | [#16](https://github.com/ben-kenney/lightbws/pull/16) | Security fixes: SDK access policy and trash edits, sign-in timing and rate limits, backup address filter, Secrets list values and bulk-read audit, version visibility, key wiping, 12-character passwords |
 | [#17](https://github.com/ben-kenney/lightbws/pull/17) | **Breaking:** machine account user and group grants removed; session cleanup, sign-out cookies, S3 signing, audit write failures, images published only after CI |
+| [#20](https://github.com/ben-kenney/lightbws/pull/20) | **Last accessed** column in the Secrets list |
 
 ## Secrets Manager is not a password manager
 

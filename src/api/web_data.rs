@@ -229,11 +229,10 @@ async fn list_secrets(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<WebSecret>>, AppError> {
     let access = AccessRepository::new(state.db.clone());
+    let repository = SecretRepository::new(state.db.clone());
+    let last_accessed = repository.last_accessed().await?;
     let mut secrets = Vec::new();
-    for secret in SecretRepository::new(state.db.clone())
-        .list(query.trash, query.project_id)
-        .await?
-    {
+    for secret in repository.list(query.trash, query.project_id).await? {
         if (!query.trash && secret.deleted_at.is_some())
             || (query.trash && secret.deleted_at.is_none())
         {
@@ -245,6 +244,7 @@ async fn list_secrets(
         if permissions.read {
             let mut view = WebSecret::summary(secret, state.db.organization_key())?;
             view.permissions = permissions;
+            view.last_accessed_at = last_accessed.get(&view.id).copied();
             secrets.push(view);
         }
     }
@@ -256,7 +256,8 @@ async fn get_secret(
     Path(id): Path<Uuid>,
     session: AuthenticatedSession,
 ) -> Result<Json<WebSecret>, AppError> {
-    let model = SecretRepository::new(state.db.clone()).get(id).await?;
+    let repository = SecretRepository::new(state.db.clone());
+    let model = repository.get(id).await?;
     let permissions = AccessRepository::new(state.db.clone())
         .user_secret(session.user_id, session.user.role, &model)
         .await?;
@@ -264,6 +265,8 @@ async fn get_secret(
     let mut view = WebSecret::from_model(model, state.db.organization_key())?;
     view.permissions = permissions;
     record_user_event(&state, session.user_id, "secret.read", "secret", id).await?;
+    // Only machine-account reads count as an access, so this keeps the stored time.
+    view.last_accessed_at = repository.last_accessed_one(id).await?;
     Ok(Json(view))
 }
 

@@ -26,6 +26,7 @@ LightBWS 是一个可持久化、自托管的 Bitwarden Secrets Manager server�
 | 固定凭据测试账户（`LIGHTBWS_ENABLE_UPSTREAM_COMPATIBILITY_ACCOUNT`） | 可用，默认关闭 | 已移除。设为 `true` 时 LightBWS 拒绝启动 |
 | 手机 | 表格和对话框在小屏幕上难以使用 | 表格、对话框和搜索适配小屏幕。见[移动端](#移动端)。 |
 | 机器访问令牌 | 不显示创建时间 | 增加 **创建日期** 列 |
+| 密钥最后访问时间 | 不记录 | 密钥列表增加 **最后访问** 列；机器账户读取值时更新，包括 `bws secret list` 和同步等批量读取；在 Web 界面中查看不计入 |
 | 容器镜像 | `ghcr.io/ca-x/lightbws`、`docker.io/czyt/lightbws` | `ghcr.io/ben-kenney/lightbws`（`:main` 和 `:sha-<提交>`），只有 CI 通过后才发布 |
 | Docker 卷 | `/data` | `/data` 和 `/keys`（密钥文件）。两者都要备份。 |
 
@@ -73,6 +74,7 @@ LightBWS 是一个可持久化、自托管的 Bitwarden Secrets Manager server�
 | [#15](https://github.com/ben-kenney/lightbws/pull/15) | 机器访问令牌的 **创建日期** 列 |
 | [#16](https://github.com/ben-kenney/lightbws/pull/16) | 安全修复：SDK 访问策略和回收站编辑、登录耗时与限速、备份地址过滤、密钥列表的值与批量读取审计、旧版本可见性、清除密钥材料、12 字符密码 |
 | [#17](https://github.com/ben-kenney/lightbws/pull/17) | **不兼容变更：** 移除机器账户的用户和用户组授权；会话清理、退出登录 Cookie、S3 签名、审计写入失败、只有 CI 通过后才发布镜像 |
+| [#20](https://github.com/ben-kenney/lightbws/pull/20) | 密钥列表的 **最后访问** 列 |
 
 ## Secrets Manager 不是密码管理器
 

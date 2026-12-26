@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter,
-    QueryOrder, TransactionTrait,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, Statement, TransactionTrait, Value,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -35,8 +37,13 @@ pub struct WebSecret {
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// When a machine account last read the value, singly or in bulk. Web UI reads don't count.
+    pub last_accessed_at: Option<i64>,
     pub permissions: Permission,
 }
+
+/// Secrets written per statement when recording reads, well under SQLite's parameter limit.
+const ACCESS_BATCH: usize = 500;
 
 #[derive(Clone)]
 pub struct SecretRepository {
@@ -79,6 +86,68 @@ impl SecretRepository {
             .one(self.db.connection())
             .await?
             .ok_or(AppError::NotFound)
+    }
+
+    /// Records that a machine account just read the values of these secrets. Times only move forward, so a
+    /// slow request that finishes late cannot move a secret's last access back. Returns the time
+    /// recorded.
+    pub async fn record_access(&self, ids: &[Uuid]) -> Result<i64, AppError> {
+        let timestamp = now();
+        for chunk in ids.chunks(ACCESS_BATCH) {
+            let placeholders = vec!["(?, ?)"; chunk.len()].join(", ");
+            let values = chunk
+                .iter()
+                .flat_map(|id| [Value::from(id.to_string()), Value::from(timestamp)])
+                .collect::<Vec<_>>();
+            self.db
+                .connection()
+                .execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    format!(
+                        "INSERT INTO secret_access (secret_id, last_accessed_at) VALUES {placeholders} \
+                         ON CONFLICT(secret_id) DO UPDATE \
+                         SET last_accessed_at = MAX(last_accessed_at, excluded.last_accessed_at)"
+                    ),
+                    values,
+                ))
+                .await?;
+        }
+        Ok(timestamp)
+    }
+
+    /// The last access time of one secret, if it has been read.
+    pub async fn last_accessed_one(&self, id: Uuid) -> Result<Option<i64>, AppError> {
+        let row = self
+            .db
+            .connection()
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT last_accessed_at FROM secret_access WHERE secret_id = ?",
+                [id.to_string().into()],
+            ))
+            .await?;
+        Ok(row
+            .map(|row| row.try_get::<i64>("", "last_accessed_at"))
+            .transpose()?)
+    }
+
+    /// The last access time of every secret that has been read, keyed by secret id.
+    pub async fn last_accessed(&self) -> Result<HashMap<Uuid, i64>, AppError> {
+        let rows = self
+            .db
+            .connection()
+            .query_all_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT secret_id, last_accessed_at FROM secret_access",
+            ))
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.try_get::<String>("", "secret_id")?;
+                let at = row.try_get::<i64>("", "last_accessed_at")?;
+                Ok((Uuid::parse_str(&id).map_err(AppError::internal)?, at))
+            })
+            .collect()
     }
 
     pub async fn get_many(&self, ids: &[Uuid]) -> Result<Vec<secret::Model>, AppError> {
@@ -424,6 +493,7 @@ impl WebSecret {
             deleted_at: value.deleted_at,
             created_at: value.created_at,
             updated_at: value.updated_at,
+            last_accessed_at: None,
             permissions: Permission::FULL,
         })
     }
